@@ -810,7 +810,7 @@ async function fetchFeedRows(url) {
 // (master admins). Off, the job skips every run -- no requests to its source,
 // no alerts -- and what it found last stays as it was. Kept in jobs-off.json
 // in the data folder, so a restart keeps it off.
-const JOB_SWITCHES = new Set(['runners', 'jockeys', 'video', 'racecard-api', 'ras-times', 'missing-alerts', 'video-alerts', 'metro', 'metro-alerts', 'comment-facts', 'alerts', 'reports', 'changes', 'wrong-field-alerts', 'td-pending', 'change-alerts']);
+const JOB_SWITCHES = new Set(['runners', 'jockeys', 'video', 'racecard-api', 'ras-times', 'missing-alerts', 'video-alerts', 'metro', 'metro-alerts', 'comment-facts', 'alerts', 'reports', 'changes', 'wrong-field-alerts', 'td-pending', 'change-alerts', 'not-ready-alerts']);
 const JOB_OFF_RETRY_MS = 10 * 60 * 1000; // a timer job that's off looks again this often
 const JOBS_OFF_PATH = path.join(ACTIVITY_LOG_DIR, 'jobs-off.json');
 let jobsOff = {}; // key -> { by, at }
@@ -968,6 +968,13 @@ async function runHealthChecks() {
     ['ClickUp "Wrong field": wrong field / horse in two races, today and tomorrow, races not run yet, every 5 min',
       wrongFieldAlertState.lastRunAt ? `last ${fmtTime(wrongFieldAlertState.lastRunAt)}` : '',
       wrongFieldAlertState.lastError ? `failed: ${wrongFieldAlertState.lastError}` : ''].filter(Boolean).join(' · '));
+
+  // Not ready N min before the race to ClickUp (1 Dec 2026).
+  add('not-ready-alerts', 'Not-ready alerts', notReadyAlertState.lastError ? 'warn' : 'ok',
+    clickup.enabled && WRONG_FIELD_CHANNEL_ID !== 'off' ? `${notReadyAlertState.open} open · ${notReadyAlertState.sent} sent` : 'Off',
+    [`ClickUp "Wrong field": races starting in the next ${NOT_READY_ALERT_MIN} min that are still Not ready for the Trader (wrong field, race missing, scratching, runners, jockeys, TAB, time, results), every 2 min`,
+      notReadyAlertState.lastRunAt ? `last ${fmtTime(notReadyAlertState.lastRunAt)}` : '',
+      notReadyAlertState.lastError ? `failed: ${notReadyAlertState.lastError}` : ''].filter(Boolean).join(' · '));
 
   // TD pending issues to ClickUp (1 Dec 2026).
   add('td-pending', 'TD pending issues', tdPendingState.lastError ? 'warn' : 'ok',
@@ -5584,6 +5591,72 @@ setInterval(() => {
   dispatchWrongFieldAlerts().catch((err) => { wrongFieldAlertState.lastError = err.message; console.warn(`[race-dashboard] WARNING: wrong field alerts failed: ${err.message}`); });
 }, WRONG_FIELD_ALERT_EVERY_MS);
 
+// Not-ready alerts (1 Dec 2026, per Dinesh: to the "Wrong field" channel).
+// A race starting in the next NOT_READY_ALERT_MIN minutes that still has a
+// critical issue -- the same ones that make the grid's Trader pill "Not
+// ready" (dashboard.html TRADER_CRITICAL) -- goes to ClickUp once, grouped
+// per run. A new critical issue on the same race goes again. Ignored and
+// Fixed issues don't count.
+const NOT_READY_ALERT_MIN = 30;
+const NOT_READY_ALERT_EVERY_MS = 2 * 60 * 1000;
+const NOT_READY_CODES = {
+  'field-mixup': 'wrong field', 'horse-two-races': 'horse in two races', 'missing-race': 'race missing',
+  'missing-scratching': 'scratching not updated', 'runner-mismatch': 'runner mismatch',
+  'missing-jockey': 'jockey missing', 'duplicate-jockey': 'duplicate jockey', 'tab-issue': 'TAB number',
+  'time-mismatch': 'time wrong', 'schedule-issue': 'time wrong', 'utc-offset': 'time wrong',
+  'missing-results': 'results missing', 'source-abandoned': 'abandoned at source', 'race-data': 'barrier / distance',
+};
+// A gap to the previous race alone is not a wrong time (the grid's Trader pill
+// only counts a bad time, too).
+const notReadyIssue = (i) => NOT_READY_CODES[i.code] && !(i.code === 'schedule-issue' && /min after the previous race/.test(i.detail || ''));
+const notReadyAlertState = { lastRunAt: null, lastError: null, sent: 0, open: 0 };
+// Races starting within windowMin that are still Not ready, soonest first.
+async function buildNotReady(nowMs, windowMin) {
+  const today = todayStr();
+  const byRace = new Map();
+  // Tomorrow too: a race just after midnight here is on tomorrow's page.
+  for (const dateStr of [today, shiftDateStr(today, 1)]) {
+    const { issues } = await currentIssues(dateStr);
+    for (const i of issues) {
+      if (!notReadyIssue(i) || i.resulted || i.status === 'abandoned') continue;
+      const start = Date.parse(i.startUtc || '');
+      if (!Number.isFinite(start) || start < nowMs || start - nowMs > windowMin * 60 * 1000) continue;
+      if (issueTracker.statusOf(i.key).status === 'fixed') continue;
+      if (!byRace.has(i.raceId)) byRace.set(i.raceId, { ...i, date: dateStr, start, items: [] });
+      byRace.get(i.raceId).items.push(i);
+    }
+  }
+  return [...byRace.values()].sort((a, b) => a.start - b.start);
+}
+const notReadyKey = (r) => `nr|${r.raceId}|${[...new Set(r.items.map((i) => i.code))].sort().join(',')}`;
+function notReadyMessage(due, nowMs, windowMin) {
+  const urlOf = (r) => raceUrl({ discipline: r.discipline, country: r.country, meeting: r.meeting, date: r.date, rNo: r.rNo });
+  const why = (r) => [...new Set(r.items.map((i) => NOT_READY_CODES[i.code]))].join(', ');
+  const detail = (r) => r.items.map((i) => i.detail).join(' · ');
+  return [
+    `**[Race Day Dashboard] Not ready${due.length > 1 ? ` · ${due.length} races` : ''}** — starting in the next ${windowMin} min`,
+    ...due.map((r) => `- **${r.meeting} R${r.rNo}** (${r.country}) ${r.time || ''} · ${Math.max(0, Math.round((r.start - nowMs) / 60000))} min to go · **${why(r)}**: ${detail(r)} — [Open race](${PUBLIC_URL}${urlOf(r)})`),
+  ].join('\n');
+}
+async function dispatchNotReadyAlerts() {
+  if (!jobOn('not-ready-alerts') || !clickup.enabled || WRONG_FIELD_CHANNEL_ID === 'off') return;
+  const nowMs = Date.now();
+  const open = await buildNotReady(nowMs, NOT_READY_ALERT_MIN);
+  notReadyAlertState.open = open.length;
+  const keyOf = notReadyKey;
+  const due = open.filter((r) => !alertsSent[keyOf(r)]);
+  if (due.length) {
+    await clickup.postChat(notReadyMessage(due, nowMs, NOT_READY_ALERT_MIN), WRONG_FIELD_CHANNEL_ID);
+    due.forEach((r) => { alertsSent[keyOf(r)] = nowMs; });
+    notReadyAlertState.sent += due.length;
+    saveAlertsSent(nowMs);
+  }
+  Object.assign(notReadyAlertState, { lastRunAt: new Date().toISOString(), lastError: null });
+}
+setInterval(() => {
+  dispatchNotReadyAlerts().catch((err) => { notReadyAlertState.lastError = err.message; console.warn(`[race-dashboard] WARNING: not-ready alerts failed: ${err.message}`); });
+}, NOT_READY_ALERT_EVERY_MS);
+
 // TD pending issues (1 Dec 2026, per Dinesh: "Enda oru prachchana thodarndu
 // warudo adella podunga, edawadu oru issue thodarndu 1 week-ku mela varudo
 // adaum podunga" -- the "TD Pending Issues" ClickUp channel, made by him).
@@ -5711,6 +5784,18 @@ setInterval(() => {
   dispatchTdPending().catch((err) => { tdPendingState.lastError = err.message; console.warn(`[race-dashboard] WARNING: TD pending issues failed: ${err.message}`); });
 }, 10 * 60 * 1000);
 // What the next TD pending post would hold, without posting (master admins).
+// What the Not-ready alert would post now, nothing sent. ?min= widens the window.
+app.get('/api/not-ready/preview', requireAdmin, async (req, res) => {
+  try {
+    const nowMs = Date.now();
+    const min = Math.min(Math.max(Number(req.query.min) || NOT_READY_ALERT_MIN, 1), 24 * 60);
+    const open = await buildNotReady(nowMs, min);
+    res.json({ count: open.length, alreadySent: open.filter((r) => alertsSent[notReadyKey(r)]).length, text: open.length ? notReadyMessage(open, nowMs, min) : '' });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 app.get('/api/td-pending/preview', requireAdmin, async (req, res) => {
   try {
     const data = await buildTdPending(todayStr());
