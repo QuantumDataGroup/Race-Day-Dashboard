@@ -123,6 +123,8 @@
             <option value="runneridclash">Runner ID Shared by Two Horses</option>
             <option value="utcoffset">UTC Time Wrong</option>
             <option value="racedata">Barrier / Distance Problem</option>
+            <option value="missingrace">Race Missing from Meeting</option>
+            <option value="sourceabandoned">Abandoned at Source</option>
             <option value="scheduleissue">Schedule Issue</option>
             <option value="hasissues">Meetings with Issues</option>
             <option value="healthy">Healthy Meetings</option>
@@ -988,7 +990,7 @@
     // words are still used as the space-separated tokens in each cell's
     // data-otherissue-flags attribute (see raceView.js), so this list is
     // reused unchanged as the set of tokens to check for.
-    var OTHER_ISSUE_CLASSES = ['missing-jockeys', 'duplicate-jockey', 'tab-issue', 'missing-trainer', 'bad-time', 'missing-video', 'missing-speed-map', 'missing-scratching', 'runner-mismatch', 'missing-results', 'time-mismatch', 'horse-age-issue', 'missing-runner-comment', 'missing-race-comment', 'scratched-in-comment', 'comment-tab', 'race-comment-tab', 'race-comment-unknown', 'comment-wrong-horse', 'name-misspelt', 'name-missing', 'ai-comment', 'field-mixup', 'horse-two-races', 'runner-id-clash', 'utc-offset', 'race-data'];
+    var OTHER_ISSUE_CLASSES = ['missing-jockeys', 'duplicate-jockey', 'tab-issue', 'missing-trainer', 'bad-time', 'missing-video', 'missing-speed-map', 'missing-scratching', 'runner-mismatch', 'missing-results', 'time-mismatch', 'horse-age-issue', 'missing-runner-comment', 'missing-race-comment', 'scratched-in-comment', 'comment-tab', 'race-comment-tab', 'race-comment-unknown', 'comment-wrong-horse', 'name-misspelt', 'name-missing', 'ai-comment', 'field-mixup', 'horse-two-races', 'runner-id-clash', 'utc-offset', 'race-data', 'missing-race', 'source-abandoned'];
 
     // Friendly label + issueFilter <select> code for every token that can
     // appear in a cell's data-otherissue-flags, used by refreshIssueIcons()
@@ -1025,6 +1027,8 @@
       'runner-id-clash': { label: 'Runner ID shared by two horses', code: 'runneridclash' },
       'utc-offset': { label: 'UTC time wrong', code: 'utcoffset' },
       'race-data': { label: 'Barrier / distance problem', code: 'racedata' },
+      'missing-race': { label: 'Race missing', code: 'missingrace' },
+      'source-abandoned': { label: 'Abandoned at source', code: 'sourceabandoned' },
     };
 
     // Every ignorable issue currently still active on one race cell, read
@@ -1138,7 +1142,9 @@
       return (row.closest('.disc-section') || {}).id + '|' + row.getAttribute('data-meeting-name') + '|' + row.getAttribute('data-country');
     }
     function buildMeetingRaces(row, box) {
-      box.innerHTML = Array.prototype.map.call(row.querySelectorAll('td.cell.time[data-race-id]'), function (td) {
+      box.innerHTML = Array.prototype.map.call(row.querySelectorAll('td.cell.time[data-race-id], td.missing-race-cell'), function (td) {
+        // A race missing from the meeting (Missing race check, 1 Dec 2026).
+        if (td.classList.contains('missing-race-cell')) return '<div class="m-race missing-race-cell" title="' + escapeHtmlClient(td.getAttribute('title') || '') + '">' + td.innerHTML + '</div>';
         var cls = 'm-race';
         if (td.classList.contains('has-result')) cls += ' has-result';
         if (td.classList.contains('abandoned-race')) cls += ' abandoned-race';
@@ -1635,7 +1641,7 @@
     // 2026: the cell's copy can be minutes old).
     function raceIssuesForTickets(race) {
       if (!Array.isArray(race.issues)) return raceIssuesFromGrid(race.id);
-      var meetingWide = { 'schedule-issue': true, 'missing-results': true, 'field-mixup': true, 'horse-two-races': true, 'runner-id-clash': true, 'utc-offset': true, 'race-data': true };
+      var meetingWide = { 'schedule-issue': true, 'missing-results': true, 'missing-race': true, 'field-mixup': true, 'horse-two-races': true, 'runner-id-clash': true, 'utc-offset': true, 'race-data': true };
       var byCode = {};
       race.issues.forEach(function (i) { (byCode[i.code] = byCode[i.code] || []).push(i.text); });
       return Object.keys(byCode).map(function (code) { return { code: code, texts: byCode[code] }; })

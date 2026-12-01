@@ -309,6 +309,8 @@ th, td { border: 1px solid var(--border); padding: 7px 10px; text-align: center;
 th { background: var(--header-bg); color: var(--header-fg); position: sticky; top: 0; font-weight: 600; letter-spacing: 0.2px; }
 td.meeting { text-align: left; font-weight: 600; background: var(--sub-bg); white-space: nowrap; }
 td.empty { color: var(--empty-fg); }
+/* A race missing from the middle of a meeting (Missing race check, 1 Dec 2026). */
+td.empty.missing-race-cell { color: var(--adm-warn); background: var(--adm-warn-bg); font-weight: 700; font-size: 12px; line-height: 1.25; }
 td.cell.clickable { cursor: pointer; }
 td.cell.clickable:hover { background: var(--hover-bg); }
 td.time.status-filtered { opacity: 0.15; pointer-events: none; }
@@ -1331,6 +1333,7 @@ html.is-app .install-app-btn { display: none; }
   .m-race.has-result a.race-cell-link { color: var(--adm-ok); font-size: 12px; }
   .m-race.bad-time-cell a.race-cell-link { color: var(--adm-warn); }
   .m-race.abandoned-race a.race-cell-link { opacity: .6; }
+  .m-race.missing-race-cell { text-align: center; padding: 8px 4px; border-radius: 8px; border: 1px dashed var(--adm-warn); color: var(--adm-warn); background: var(--adm-warn-bg); font-weight: 700; font-size: 12px; line-height: 1.3; }
   .m-races-empty { grid-column: 1 / -1; margin: 0; font-size: 12px; color: var(--muted); }
 }
 /* Page-size box + page numbers under a list (public/pager.js, 16 Oct 2026). */
