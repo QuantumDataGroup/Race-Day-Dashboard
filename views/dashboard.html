@@ -1090,6 +1090,128 @@
         statusCell.innerHTML = '<span class="status-icon status-ok" title="Healthy -- no missing/duplicate jockey, missing TAB, missing trainer, missing form lines, horse age issue, missing runner comment, missing video, missing race comment, or schedule issue"><i class="fa-solid fa-circle-check"></i></span>';
         row.setAttribute('data-hasissue', 'false');
       }
+      updateTraderRow(row);
+      renderTraderSummaries();
+      if (_traderNotReadyOnly) applyFilters();
+    }
+
+    // Trader-ready status (1 Dec 2026, per Dinesh, approved draft): one pill
+    // per meeting in the Trader column, plus a summary bar over each grid.
+    // Only races not run yet count (no result, not abandoned). A critical
+    // issue on any of them = Not ready; only minor ones = Minor; none = Ready;
+    // every race run = Done. Read off the cells' live data-otherissue-flags,
+    // so an Ignore in the popup updates it straight away.
+    var TRADER_CRITICAL = {
+      'field-mixup': 'wrong field', 'horse-two-races': 'horse in two races', 'missing-race': 'race missing',
+      'missing-scratching': 'scratching not updated', 'runner-mismatch': 'runner mismatch',
+      'missing-jockeys': 'jockey missing', 'duplicate-jockey': 'duplicate jockey', 'tab-issue': 'TAB number',
+      'time-mismatch': 'time wrong', 'bad-time': 'time wrong', 'utc-offset': 'time wrong',
+      'missing-results': 'results missing', 'source-abandoned': 'abandoned at source', 'race-data': 'barrier / distance',
+    };
+    var TRADER_MINOR = {
+      'missing-video': 'no video', 'missing-speed-map': 'no speed map', 'horse-age-issue': 'horse age',
+      'runner-id-clash': 'runner ID shared', 'missing-trainer': 'trainer missing', formissue: 'form lines',
+    };
+    var _traderNotReadyOnly = false;
+
+    function traderCellOpen(cell) {
+      var st = cell.getAttribute('data-status');
+      return st !== 'abandoned' && st !== 'resulted' && !cell.classList.contains('has-result');
+    }
+
+    // "R1, R2 wrong field · R4 no video" from { label: [rNo...] } in order.
+    function traderReasonText(groups, max) {
+      var labels = Object.keys(groups);
+      var parts = labels.slice(0, max).map(function (l) {
+        return groups[l].map(function (n) { return 'R' + n; }).join(', ') + ' ' + l;
+      });
+      if (labels.length > max) parts.push('+' + (labels.length - max) + ' more');
+      return parts.join(' · ');
+    }
+
+    function updateTraderRow(row) {
+      var td = row.querySelector('td.trader-cell');
+      if (!td) return;
+      var open = 0, readyRaces = 0;
+      var critical = {}, minor = {};
+      row.querySelectorAll('td.cell.time[data-race-id]').forEach(function (cell) {
+        if (!traderCellOpen(cell)) return;
+        open++;
+        var n = cell.getAttribute('data-rno');
+        var toks = (cell.dataset.otherissueFlags || '').split(' ').filter(Boolean);
+        if (cell.dataset.formissue === 'true') toks.push('formissue');
+        var isCritical = false;
+        toks.forEach(function (t) {
+          var crit = TRADER_CRITICAL[t];
+          var bucket = crit ? critical : minor;
+          var label = crit || TRADER_MINOR[t] || 'comment';
+          if (crit) isCritical = true;
+          if (!bucket[label]) bucket[label] = [];
+          if (bucket[label].indexOf(n) === -1) bucket[label].push(n);
+        });
+        if (!isCritical) readyRaces++;
+      });
+      var state, html;
+      if (!open) {
+        state = 'done';
+        html = '<span class="trader-pill trader-done" title="Every race at this meeting has run">All run</span>';
+      } else if (Object.keys(critical).length) {
+        state = 'notready';
+        var why = traderReasonText(critical, 2);
+        var all = traderReasonText(critical, 99) + (Object.keys(minor).length ? ' | Minor: ' + traderReasonText(minor, 99) : '');
+        html = '<span class="trader-pill trader-notready" title="Not ready: ' + escapeHtmlClient(all) + '"><i class="fa-solid fa-xmark" aria-hidden="true"></i> <span class="trader-pill-text">Not ready</span></span>' +
+          '<div class="trader-why trader-why-bad">' + escapeHtmlClient(why) + '</div>';
+      } else if (Object.keys(minor).length) {
+        state = 'minor';
+        html = '<span class="trader-pill trader-minor" title="Minor: ' + escapeHtmlClient(traderReasonText(minor, 99)) + '"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i> <span class="trader-pill-text">Minor</span></span>' +
+          '<div class="trader-why">' + escapeHtmlClient(traderReasonText(minor, 2)) + '</div>';
+      } else {
+        state = 'ready';
+        html = '<span class="trader-pill trader-ready" title="No issues on the races not run yet"><i class="fa-solid fa-check" aria-hidden="true"></i> <span class="trader-pill-text">Ready</span></span>';
+      }
+      td.innerHTML = html;
+      row.setAttribute('data-trader', state);
+      row.setAttribute('data-trader-open', String(open));
+      row.setAttribute('data-trader-ok', String(readyRaces));
+    }
+
+    function renderTraderSummaries() {
+      document.querySelectorAll('.disc-section').forEach(function (sec) {
+        var box = sec.querySelector('.trader-summary');
+        if (!box) return;
+        var c = { ready: 0, minor: 0, notready: 0 }, open = 0, ok = 0;
+        sec.querySelectorAll('tr.meeting-row').forEach(function (row) {
+          var st = row.getAttribute('data-trader');
+          if (c[st] === undefined) return;
+          c[st]++;
+          open += Number(row.getAttribute('data-trader-open')) || 0;
+          ok += Number(row.getAttribute('data-trader-ok')) || 0;
+        });
+        if (!open) { box.setAttribute('hidden', ''); box.innerHTML = ''; return; }
+        var pct = Math.floor((ok / open) * 100);
+        box.innerHTML =
+          '<span class="trader-sum-title"><i class="fa-solid fa-shield-halved" aria-hidden="true"></i> Trader-ready</span>' +
+          '<span class="trader-sum-pct" title="' + ok + ' of ' + open + ' races not run yet have no critical issue">' + pct + '%</span>' +
+          '<span class="trader-sum-sub">of races not run yet</span>' +
+          '<span class="trader-sum-gap"></span>' +
+          '<span class="trader-pill trader-ready">' + c.ready + ' ready</span>' +
+          '<span class="trader-pill trader-minor">' + c.minor + ' minor issue' + (c.minor === 1 ? '' : 's') + '</span>' +
+          '<span class="trader-pill trader-notready">' + c.notready + ' not ready</span>' +
+          '<label class="trader-sum-toggle"><input type="checkbox" class="trader-only-toggle"' + (_traderNotReadyOnly ? ' checked' : '') +
+          ' onchange="setTraderNotReadyOnly(this.checked)"> Not ready only</label>';
+        box.removeAttribute('hidden');
+      });
+    }
+
+    function updateAllTrader() {
+      document.querySelectorAll('tr.meeting-row').forEach(updateTraderRow);
+      renderTraderSummaries();
+    }
+
+    function setTraderNotReadyOnly(on) {
+      _traderNotReadyOnly = Boolean(on);
+      document.querySelectorAll('.trader-only-toggle').forEach(function (b) { b.checked = _traderNotReadyOnly; });
+      applyFilters();
     }
 
     // Adds/removes one token from a cell's space-separated
@@ -3587,7 +3709,8 @@
         // Prefix match only (starts with what's typed), not "contains" --
         // Dinesh specifically asked for this after "middle'la search aagudu".
         var searchMatch = !search || (row.getAttribute('data-meeting') || '').indexOf(search) === 0;
-        row.classList.toggle('row-hidden', !(countryMatch && tabMatch && issueMatch && statusMatch && searchMatch));
+        var traderMatch = !_traderNotReadyOnly || row.getAttribute('data-trader') === 'notready';
+        row.classList.toggle('row-hidden', !(countryMatch && tabMatch && issueMatch && statusMatch && searchMatch && traderMatch));
       });
 
       // A country-header-row is visible only if at least one meeting-row
@@ -4040,6 +4163,7 @@
       try { savedShowDownloads = localStorage.getItem('rdd_showDownloads') === '1'; } catch (e) { /* ignore */ }
       applyDownloadsVisibility(savedShowDownloads);
       restoreFilterState();
+      updateAllTrader();
       applyFilters();
       scheduleAutoRefresh();
       startUpcomingTicker();
