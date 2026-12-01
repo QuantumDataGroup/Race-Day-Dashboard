@@ -613,6 +613,37 @@ checks mostly look for data that is missing). Five issue codes, shown like the c
 Abandoned races are left out. They're meeting-wide for the popup (`MEETING_WIDE_ISSUES`): the
 popup keeps the grid's copy and shows each as a line (`integrityLinesHtml`). The 30-day check script that tuned the rules is not in the repo.
 
+### Race missing, second source, alerts to ClickUp, noise rules (1 Dec 2026)
+
+- **Race missing** (`missing-race`, raceView.js `buildSchedule`): a gap in a meeting's race
+  numbers from R1 up (Japan OHI R2 was missing). France is exempt (`RACE_GAP_EXEMPT`: its
+  programmes skip numbers). The issue sits on the race after the gap; the grid's empty cell shows
+  "R2 Missing" (`missing-race-cell`). The second source adds races it has and we don't, the last
+  ones of a meeting too.
+- **Second source** (server.js `matchSourceTimes`, from the RAS / Neds race-times pull every
+  30-60 min, `TIME_CHECK_COUNTRIES`): besides the time, each matched meeting gives races we don't
+  have (`doc.sourceMissingRaces`, on our last race) and races Neds calls abandoned that are still
+  open here (`source-abandoned`). Neds has no results on its pages, so results aren't compared.
+- **Wrong field alerts** (`dispatchWrongFieldAlerts`): `field-mixup` / `horse-two-races`, today
+  and tomorrow, races not run yet, every 5 min, to the ClickUp channel "Wrong field"
+  (`CLICKUP_WRONG_FIELD_CHANNEL_ID`). Once per race and detail.
+- **TD pending issues** (`dispatchTdPending`, `buildTdPending`): once a day from 10:00 the last
+  14 race days are re-checked as the data is now; "keeps coming back" (same check, same course,
+  3+ days) and "not fixed for over a week" go to "TD Pending Issues"
+  (`CLICKUP_TD_PENDING_CHANNEL_ID`), new groups only, again after 7 days. Race-day-only checks
+  (video, speed map, RAS times, runners check) are left out. `GET /api/td-pending/preview`
+  (master admins) shows the next post without sending it. Posted keys: `td-pending-sent.json`.
+- **Change alerts** (`dispatchChangeAlerts`, from `checkDataChanges`): in the 60 min before a
+  race, a change to time, distance, status, jockey, barrier, weight, name, tab, or a runner
+  added/removed (not scratchings, not blanks filled in) goes to push + the ClickUp alerts
+  channel; a result changed after it was in goes as "Result amended" any time.
+- **Noise rules** (the 25 Nov review): horse age uses the foal year in the runner slug
+  (`t-name-aus-2015`): flagged when the age doesn't match it, else only over 14 in jumps races
+  (hurdle/chase/NH flat) or over 12 on the flat (`ageProblem`). USA duplicate jockey only from
+  60 min before the jump (`dupJockeyTooEarly`). A later day's race (and 6 h+ away) with no jockey
+  shows "Jockeys not declared yet" in the cell title, not Missing Jockey (`jockeysPending`).
+- Each has a System Health row and an on/off switch (`JOB_SWITCHES`).
+
 ### Metropolitan meetings (Racing Australia, 6 Nov 2026)
 A "METROPOLITAN" label under the meeting name on the grid and in the race popup
 header, for AUS Thoroughbred meetings Racing Australia calls Metro (listed first in their

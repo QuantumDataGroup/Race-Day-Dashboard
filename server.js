@@ -617,7 +617,7 @@ const CHANGE_SNAPSHOT_PATH = path.join(ACTIVITY_LOG_DIR, 'data-changes-snapshot.
 const TRACK_MEETING_PROJ = { mDate: 1, mCourse: 1, mCourseDisplayName: 1, mCountry: 1, mDiscipline: 1, mTrack: 1, isAbandoned: 1, numberOfRaces: 1, updatedAt: 1 };
 const TRACK_RACE_PROJ = {
   rDate: 1, rCourse: 1, rCourseDisplayName: 1, rCountry: 1, rDiscipline: 1, rNo: 1, rScheduleTime: 1, rDistance: 1, rClass: 1,
-  isAbandoned: 1, resultString: 1, updatedAt: 1,
+  isAbandoned: 1, resultString: 1, updatedAt: 1, rScheduleTimeUTC: 1, rScheduleTime: 1,
   'runners.runnerId': 1, 'runners.tabNo': 1, 'runners.horseName': 1, 'runners.jockey': 1, 'runners.trainer': 1,
   'runners.isScratched': 1, 'runners.bp': 1, 'runners.weight': 1,
 };
@@ -668,6 +668,7 @@ async function checkDataChanges() {
     const liveIds = new Set(light.map((r) => r._id));
     const toRead = full ? [...liveIds] : light.filter((r) => !tracker.races[r._id] || tracker.races[r._id].updatedAt !== (r.updatedAt || null)).map((r) => r._id);
     const races = { ...tracker.races };
+    const raceInfo = {}; // raceId -> start (UTC) and its own changes, for the change alerts
     for (let i = 0; i < toRead.length; i += 500) {
       const docs = await db.collection('races').find({ _id: { $in: toRead.slice(i, i + 500) } }).project(TRACK_RACE_PROJ).toArray();
       for (const doc of docs) {
@@ -675,7 +676,9 @@ async function checkDataChanges() {
         const prevSnap = tracker.races[doc._id];
         if (!silent.has(cur.date)) {
           if (!prevSnap || prevSnap.updatedAt !== cur.updatedAt) scrapeSeen = true;
-          entries.push(...diffRace(prevSnap, cur, time, doc._id));
+          const diffs = diffRace(prevSnap, cur, time, doc._id);
+          entries.push(...diffs);
+          if (prevSnap && diffs.length) raceInfo[doc._id] = { startUtc: doc.rScheduleTimeUTC || null, diffs };
         }
         races[doc._id] = cur;
       }
@@ -692,6 +695,7 @@ async function checkDataChanges() {
       lastScrapeSeenAt: scrapeSeen ? time : tracker.lastScrapeSeenAt, lastChangeCount: entries.length,
     };
     if (entries.length) appendChanges(ACTIVITY_LOG_DIR, entries);
+    if (Object.keys(raceInfo).length) dispatchChangeAlerts(raceInfo).catch((err) => { changeAlertState.lastError = err.message; });
     if (entries.length || silent.size || full) fs.writeFileSync(CHANGE_SNAPSHOT_PATH, JSON.stringify(tracker));
     if (changeCleanupDate !== dates[1]) {
       changeCleanupDate = dates[1];
@@ -702,6 +706,64 @@ async function checkDataChanges() {
   } finally {
     changeCheckRunning = false;
   }
+}
+
+// Change alerts (B, 1 Dec 2026, per Dinesh: "OK" to "jump time, distance,
+// field maarinaa (late scratching thavira) alert"). From the data-change
+// check above: in the CHANGE_ALERT_MIN minutes before a race (and up to 5
+// after the jump), a change to its time, distance or status, or a runner's
+// jockey, barrier, weight, name or tab, a runner added or removed, goes out
+// at once -- push to the bell's people and the ClickUp alerts channel -- with
+// what changed. Scratchings are left out (the late scratching alert has
+// them), and so is a blank being filled in (missing data arriving). A result
+// changed after it was in ("result amended": a protest or correction) is
+// sent whenever it happens. Each change goes once.
+const CHANGE_ALERT_MIN = 60;
+const CHANGE_ALERT_RACE_FIELDS = new Set(['Race time', 'Distance', 'Abandoned', 'Race removed']);
+const CHANGE_ALERT_RUNNER_FIELDS = new Set(['Jockey', 'Barrier', 'Weight', 'Horse name', 'Tab number', 'Runner added', 'Runner removed']);
+const changeAlertState = { lastRunAt: null, lastError: null, sent: 0 };
+function parseUtcLoose(raw) {
+  const s = String(raw || '');
+  return Date.parse(/(Z|[+-]\d\d:?\d\d)$/i.test(s) ? s : `${s}Z`);
+}
+async function dispatchChangeAlerts(raceInfo) {
+  if (!jobOn('change-alerts')) return;
+  const nowMs = Date.now();
+  const due = [];
+  for (const [raceId, info] of Object.entries(raceInfo)) {
+    const start = parseUtcLoose(info.startUtc);
+    const mins = Number.isFinite(start) ? (start - nowMs) / 60000 : null;
+    const nearJump = mins != null && mins <= CHANGE_ALERT_MIN && mins >= -5;
+    const lines = [];
+    let amended = false;
+    for (const e of info.diffs) {
+      if (e.field === 'Result' && e.old && e.new) { amended = true; lines.push(`Result amended: ${e.old} → ${e.new}`); continue; }
+      if (!nearJump || e.kind === 'fixed') continue;
+      if (CHANGE_ALERT_RACE_FIELDS.has(e.field)) lines.push(`${e.field}: ${e.old || '—'} → ${e.new || '—'}`);
+      else if (CHANGE_ALERT_RUNNER_FIELDS.has(e.field)) lines.push(e.field === 'Runner added' || e.field === 'Runner removed' ? `${e.field}: ${e.new || e.old || e.runner}` : `${e.runner}: ${e.field} ${e.old || '—'} → ${e.new || '—'}`);
+    }
+    if (!lines.length) continue;
+    const e0 = info.diffs[0];
+    due.push({ raceId, mins, amended, lines, meeting: e0.meeting, country: e0.country, discipline: e0.discipline, raceNo: e0.raceNo, date: e0.date });
+  }
+  if (!due.length) return;
+  const urlOf = (d) => raceUrl({ discipline: d.discipline || 'T', country: d.country, meeting: d.meeting, date: d.date, rNo: d.raceNo });
+  const when = (d) => (d.mins == null ? '' : d.mins >= 1 ? ` · ${Math.round(d.mins)} min to the jump` : ' · at the jump');
+  const recipients = alertRecipients().filter((u) => push.users().includes(u) && !snoozedAll(u));
+  if (recipients.length) {
+    const batch = due.length > 3
+      ? [{ title: `${due.length} races changed near the jump`, body: due.slice(0, 4).map((d) => `${d.meeting} R${d.raceNo}: ${d.lines[0]}`).join('\n'), url: '/overview', tag: 'change-alerts', snooze: { kind: 'race', ids: due.map((d) => d.raceId) } }]
+      : due.map((d) => ({ title: `${d.amended ? 'Result amended' : 'Changed'} · ${d.meeting} R${d.raceNo} (${d.country})`, body: d.lines.join('\n'), url: urlOf(d), tag: `chg-${d.raceId}`, snooze: { kind: 'race', ids: [d.raceId] } }));
+    for (const p of batch) await push.sendTo(recipients, p);
+  }
+  if (clickup.chatEnabled) {
+    await clickup.postChat([
+      `**[Race Day Dashboard] ${due.every((d) => d.amended) ? 'Result amended' : 'Race changed near the jump'}${due.length > 1 ? ` · ${due.length} races` : ''}**`,
+      ...due.map((d) => `- **${d.meeting} R${d.raceNo}** (${d.country})${when(d)}: ${d.lines.join('; ')} — [Open race](${PUBLIC_URL}${urlOf(d)})`),
+    ].join('\n'));
+  }
+  changeAlertState.sent += due.length;
+  Object.assign(changeAlertState, { lastRunAt: new Date(nowMs).toISOString(), lastError: null });
 }
 
 // --- System health (30 Sep 2026, per Dinesh; admins only) ---------------
@@ -748,7 +810,7 @@ async function fetchFeedRows(url) {
 // (master admins). Off, the job skips every run -- no requests to its source,
 // no alerts -- and what it found last stays as it was. Kept in jobs-off.json
 // in the data folder, so a restart keeps it off.
-const JOB_SWITCHES = new Set(['runners', 'jockeys', 'video', 'racecard-api', 'ras-times', 'missing-alerts', 'video-alerts', 'metro', 'metro-alerts', 'comment-facts', 'alerts', 'reports', 'changes']);
+const JOB_SWITCHES = new Set(['runners', 'jockeys', 'video', 'racecard-api', 'ras-times', 'missing-alerts', 'video-alerts', 'metro', 'metro-alerts', 'comment-facts', 'alerts', 'reports', 'changes', 'wrong-field-alerts', 'td-pending', 'change-alerts']);
 const JOB_OFF_RETRY_MS = 10 * 60 * 1000; // a timer job that's off looks again this often
 const JOBS_OFF_PATH = path.join(ACTIVITY_LOG_DIR, 'jobs-off.json');
 let jobsOff = {}; // key -> { by, at }
@@ -892,6 +954,27 @@ async function runHealthChecks() {
       metroState.lastRunAt ? `last ${fmtTime(metroState.lastRunAt)} (${metroState.lastRead} page${metroState.lastRead === 1 ? '' : 's'})` : '',
       metroPaused ? `paused until ${fmtTime(new Date(metroState.pausedUntil).toISOString())}: ${metroState.pauseReason}` : '',
       metroState.lastError && !metroPaused ? `failed: ${metroState.lastError}` : ''].filter(Boolean).join(' · '));
+
+  // Change alerts near the jump / result amended (1 Dec 2026).
+  add('change-alerts', 'Change alerts', changeAlertState.lastError ? 'warn' : 'ok',
+    `${changeAlertState.sent} race${changeAlertState.sent === 1 ? '' : 's'} sent`,
+    [`Time / distance / status / jockey / barrier / weight / field changes in the ${CHANGE_ALERT_MIN} min before a race, and results amended: push + ClickUp alerts, from the data-change check`,
+      changeAlertState.lastRunAt ? `last ${fmtTime(changeAlertState.lastRunAt)}` : '',
+      changeAlertState.lastError ? `failed: ${changeAlertState.lastError}` : ''].filter(Boolean).join(' · '));
+
+  // Wrong field / horse in two races to ClickUp (1 Dec 2026).
+  add('wrong-field-alerts', 'Wrong field alerts', wrongFieldAlertState.lastError ? 'warn' : 'ok',
+    clickup.enabled && WRONG_FIELD_CHANNEL_ID !== 'off' ? `${wrongFieldAlertState.open} open · ${wrongFieldAlertState.sent} sent` : 'Off',
+    ['ClickUp "Wrong field": wrong field / horse in two races, today and tomorrow, races not run yet, every 5 min',
+      wrongFieldAlertState.lastRunAt ? `last ${fmtTime(wrongFieldAlertState.lastRunAt)}` : '',
+      wrongFieldAlertState.lastError ? `failed: ${wrongFieldAlertState.lastError}` : ''].filter(Boolean).join(' · '));
+
+  // TD pending issues to ClickUp (1 Dec 2026).
+  add('td-pending', 'TD pending issues', tdPendingState.lastError ? 'warn' : 'ok',
+    clickup.enabled && TD_PENDING_CHANNEL_ID !== 'off' ? (tdPendingState.lastRunAt ? `${tdPendingState.recurring} coming back · ${tdPendingState.old} over a week` : `From ${String(TD_PENDING_HOUR).padStart(2, '0')}:00`) : 'Off',
+    [`ClickUp "TD Pending Issues": once a day from ${String(TD_PENDING_HOUR).padStart(2, '0')}:00, the last ${TD_PENDING_DAYS} race days re-checked, new groups only`,
+      tdPendingState.lastRunAt ? `last ${fmtTime(tdPendingState.lastRunAt)}` : '',
+      tdPendingState.lastError ? `failed: ${tdPendingState.lastError}` : ''].filter(Boolean).join(' · '));
 
   // Metro meeting scratching / runner alerts (9 Nov 2026).
   add('metro-alerts', 'Metro meeting alerts', metroAlertState.lastError ? 'warn' : 'ok',
@@ -2527,6 +2610,7 @@ async function loadRaceDocs(dateStr, includeTrials) {
       meetingId: 1, rStatus: 1, isOpen: 1, isAbandoned: 1, isTrail: 1, resultString: 1, createdAt: 1, rScheduleTimeUTC: 1, rDate: 1,
       'runners.jockey': 1, 'runners.isScratched': 1, 'runners.tabNo': 1, 'runners.fp': 1,
       'runners.trainer': 1, 'runners.horseName': 1, 'runners.runnerId': 1, 'runners.age': 1, 'runners.sex': 1,
+      rName: 1, rDisplayName: 1, 'runners.runnerSlug': 1, // age check: jumps race, foal year (1 Dec 2026)
       'runners.weight': 1, 'runners.bp': 1, // runners check weight / barrier issues (attachRunnersCheck)
     })
     .sort({ rCourseDisplayName: 1, rNo: 1 })
@@ -2662,7 +2746,7 @@ async function loadRaceById(id) {
         rName: 1, rDisplayName: 1, isTrail: 1, rScheduleTimeUTC: 1,
         rDate: 1, createdAt: 1, meetingId: 1,
         'runners.tabNo': 1, 'runners.horseName': 1, 'runners.jockey': 1, 'runners.trainer': 1, 'runners.isScratched': 1, 'runners.fp': 1,
-        'runners.runnerId': 1, 'runners.age': 1, 'runners.sex': 1, 'runners.colors': 1, 'runners.bp': 1, 'runners.weight': 1,
+        'runners.runnerId': 1, 'runners.age': 1, 'runners.sex': 1, 'runners.colors': 1, 'runners.bp': 1, 'runners.weight': 1, 'runners.runnerSlug': 1,
       },
     }
   );
@@ -2936,7 +3020,12 @@ const NEDS_TIMES_TIMEOUT_MS = 150 * 1000;
 const sourceKey = (country, course, discipline) => `${country}|${RAS_COURSE_ALIAS[`${country}|${courseKey(course)}`] || courseKey(course)}|${discipline}`;
 // Each of our meetings takes the source meeting of its name closest to our
 // times; a race over 3 h from ours (MAX_RACE_START_GAP_MS) is another day's.
-async function matchSourceTimes(dateStr, meetings, src, byRace) {
+// Second source (C, 1 Dec 2026, per Dinesh: "Next and last ha ida build
+// pannunga"): the same matched meeting also says which of its races we
+// don't have (`extra.missing`: our last race of the meeting -> race numbers;
+// the gap check can't see races missing at the end) and which it has
+// abandoned (`extra.abandoned`, Neds only -- RAS has no status).
+async function matchSourceTimes(dateStr, meetings, src, byRace, extra) {
   const byKey = new Map();
   for (const m of meetings) {
     if (!byKey.has(m.key)) byKey.set(m.key, []);
@@ -2954,6 +3043,21 @@ async function matchSourceTimes(dateStr, meetings, src, byRace) {
     const timeOf = (m, rNo) => { const r = m.races.find((x) => x.rNo === rNo); return r ? r.at : NaN; };
     const cost = (m) => docs.reduce((t, d) => { const diff = Math.abs(timeOf(m, d.rNo) - utcMs(d.rScheduleTimeUTC)) / 60000; return t + (Number.isFinite(diff) ? Math.min(diff, 600) : 600); }, 0);
     const best = byKey.get(k).slice().sort((a, b) => cost(a) - cost(b))[0];
+    if (extra) {
+      const ourNos = new Set(docs.map((d) => d.rNo));
+      const ourTimes = docs.map((d) => utcMs(d.rScheduleTimeUTC)).filter(Number.isFinite);
+      const lo = Math.min(...ourTimes) - MAX_RACE_START_GAP_MS;
+      const hi = Math.max(...ourTimes) + MAX_RACE_START_GAP_MS;
+      const missing = ourTimes.length ? best.races.filter((r) => r.rNo > 0 && !ourNos.has(r.rNo) && !r.abandoned && r.at >= lo && r.at <= hi).map((r) => r.rNo) : [];
+      if (missing.length) {
+        const last = docs.slice().sort((a, b) => b.rNo - a.rNo)[0];
+        extra.missing.set(last._id, { nos: [...new Set(missing)].sort((a, b) => a - b), src });
+      }
+      for (const d of docs) {
+        const r = best.races.find((x) => x.rNo === d.rNo);
+        if (r && r.abandoned && Math.abs(r.at - utcMs(d.rScheduleTimeUTC)) <= MAX_RACE_START_GAP_MS) extra.abandoned.set(d._id, src);
+      }
+    }
     for (const d of docs) {
       const at = timeOf(best, d.rNo);
       const ourAt = utcMs(d.rScheduleTimeUTC);
@@ -2971,6 +3075,7 @@ async function refreshRasTimes() {
     const today = todayStr();
     const dates = [today, shiftDate(today, 1)];
     const byRace = new Map();
+    const extra = { missing: new Map(), abandoned: new Map() };
     let races = 0;
     let rasMeetings = null;
     try {
@@ -2988,8 +3093,8 @@ async function refreshRasTimes() {
       rasTimes.rasError = err.message;
     }
     if (rasMeetings) {
-      for (const [i, dateStr] of dates.entries()) races += await matchSourceTimes(dateStr, rasMeetings[i], 'RAS', byRace);
-      Object.assign(rasTimes, { byRace, races, source: 'RAS', lastRunAt: new Date().toISOString(), lastError: null, nedsPageErrors: [] });
+      for (const [i, dateStr] of dates.entries()) races += await matchSourceTimes(dateStr, rasMeetings[i], 'RAS', byRace, extra);
+      Object.assign(rasTimes, { byRace, sourceMissing: extra.missing, sourceAbandoned: extra.abandoned, races, source: 'RAS', lastRunAt: new Date().toISOString(), lastError: null, nedsPageErrors: [] });
       return;
     }
     if (rasTimes.nedsTriedAt && Date.now() - rasTimes.nedsTriedAt < NEDS_TIMES_EVERY_MS) return;
@@ -3001,15 +3106,15 @@ async function refreshRasTimes() {
       try {
         pool.push(...parseNedsSiteMeetings(await fetchNeds(`${NEDS_SITE_BASE}/${dateStr}`, NEDS_TIMES_TIMEOUT_MS))
           .filter((m) => TIME_CHECK_COUNTRIES.includes(m.country))
-          .map((m) => ({ key: sourceKey(m.country, m.track, m.discipline), races: m.races.map((r) => ({ rNo: r.rNo, at: r.start || NaN })) })));
+          .map((m) => ({ key: sourceKey(m.country, m.track, m.discipline), races: m.races.map((r) => ({ rNo: r.rNo, at: r.start || NaN, abandoned: Boolean(r.abandoned) })) })));
       } catch (err) {
         pageErrors.push(`${dateStr}: ${err.message}`);
         if (err.paused) break;
       }
     }
     if (!pool.length) throw new Error(`RAS: ${rasTimes.rasError}; Neds: ${pageErrors.join('; ') || 'no meetings'}`);
-    for (const dateStr of dates) races += await matchSourceTimes(dateStr, pool, 'Neds', byRace);
-    Object.assign(rasTimes, { byRace, races, source: 'Neds', lastRunAt: new Date().toISOString(), lastError: null, nedsPageErrors: pageErrors });
+    for (const dateStr of dates) races += await matchSourceTimes(dateStr, pool, 'Neds', byRace, extra);
+    Object.assign(rasTimes, { byRace, sourceMissing: extra.missing, sourceAbandoned: extra.abandoned, races, source: 'Neds', lastRunAt: new Date().toISOString(), lastError: null, nedsPageErrors: pageErrors });
   } catch (err) {
     rasTimes.lastError = err.message;
     console.warn(`[race-dashboard] WARNING: race times check failed: ${err.message}`);
@@ -3023,6 +3128,12 @@ function applyTimeMismatch(docs) {
   const now = Date.now();
   for (const doc of docs) {
     doc.timeMismatch = null;
+    // Second source (C): races the source has and we don't; abandoned there, still open here.
+    const miss = rasTimes.sourceMissing && rasTimes.sourceMissing.get(doc._id);
+    doc.sourceMissingRaces = miss ? miss.nos : [];
+    doc.sourceMissingFrom = miss ? miss.src : null;
+    const abd = rasTimes.sourceAbandoned && rasTimes.sourceAbandoned.get(doc._id);
+    doc.sourceAbandoned = abd && !doc.resultString && !doc.isAbandoned && !/abandon/i.test(String(doc.rStatus || '')) ? abd : null;
     const t = rasTimes.byRace.get(doc._id);
     if (!t || Math.abs(t.mins) <= TIME_MISMATCH_MIN || doc.resultString || doc.isAbandoned) continue;
     if (!(utcMs(doc.rScheduleTimeUTC) > now)) continue;
@@ -5430,6 +5541,184 @@ async function dispatchMetroAlerts() {
 setInterval(() => {
   dispatchMetroAlerts().catch((err) => { metroAlertState.lastError = err.message; console.warn(`[race-dashboard] WARNING: metro alerts failed: ${err.message}`); });
 }, METRO_ALERT_EVERY_MS);
+
+// Wrong field alerts (1 Dec 2026, per Dinesh: Ascot AUS carried the Ascot
+// GB fields -- "Wrong field" ClickUp channel, made by him). Every 5 min,
+// today's and tomorrow's races not run yet with a Wrong field or Horse in two
+// races integrity check go to that channel, once per race and detail (a
+// changed detail goes again). An issue marked Fixed isn't sent.
+// CLICKUP_WRONG_FIELD_CHANNEL_ID overrides the channel, "off" stops it.
+const WRONG_FIELD_CHANNEL_ID = process.env.CLICKUP_WRONG_FIELD_CHANNEL_ID || '2kz0m0zv-13476';
+const WRONG_FIELD_ALERT_EVERY_MS = 5 * 60 * 1000;
+const WRONG_FIELD_CODES = new Set(['field-mixup', 'horse-two-races']);
+const wrongFieldAlertState = { lastRunAt: null, lastError: null, sent: 0, open: 0 };
+async function dispatchWrongFieldAlerts() {
+  if (!jobOn('wrong-field-alerts') || !clickup.enabled || WRONG_FIELD_CHANNEL_ID === 'off') return;
+  const nowMs = Date.now();
+  const today = todayStr();
+  const open = [];
+  for (const dateStr of [today, shiftDateStr(today, 1)]) {
+    const { issues } = await currentIssues(dateStr);
+    for (const i of issues) {
+      if (!WRONG_FIELD_CODES.has(i.code) || i.resulted || Date.parse(i.startUtc || '') < nowMs - 5 * 60 * 1000) continue;
+      if (issueTracker.statusOf(i.key).status === 'fixed') continue;
+      open.push({ ...i, date: dateStr });
+    }
+  }
+  wrongFieldAlertState.open = open.length;
+  const due = open.filter((i) => !alertsSent[`wf|${i.key}|${i.detail}`]);
+  if (due.length) {
+    const urlOf = (i) => raceUrl({ discipline: i.discipline, country: i.country, meeting: i.meeting, date: i.date, rNo: i.rNo });
+    const dayOf = (i) => (i.date === today ? '' : ` (${feedDayText(i.date)})`);
+    await clickup.postChat([
+      `**[Race Day Dashboard] ${due.some((i) => i.code === 'field-mixup') ? 'Wrong field' : 'Horse in two races'}${due.length > 1 ? ` · ${due.length} races` : ''}** — check before the race`,
+      ...due.map((i) => `- **${i.meeting} R${i.rNo}** (${i.country}) ${i.time || ''}${dayOf(i)} · ${i.detail} — [Open race](${PUBLIC_URL}${urlOf(i)})`),
+    ].join('\n'), WRONG_FIELD_CHANNEL_ID);
+    due.forEach((i) => { alertsSent[`wf|${i.key}|${i.detail}`] = nowMs; });
+    wrongFieldAlertState.sent += due.length;
+    saveAlertsSent(nowMs);
+  }
+  Object.assign(wrongFieldAlertState, { lastRunAt: new Date().toISOString(), lastError: null });
+}
+setInterval(() => {
+  dispatchWrongFieldAlerts().catch((err) => { wrongFieldAlertState.lastError = err.message; console.warn(`[race-dashboard] WARNING: wrong field alerts failed: ${err.message}`); });
+}, WRONG_FIELD_ALERT_EVERY_MS);
+
+// TD pending issues (1 Dec 2026, per Dinesh: "Enda oru prachchana thodarndu
+// warudo adella podunga, edawadu oru issue thodarndu 1 week-ku mela varudo
+// adaum podunga" -- the "TD Pending Issues" ClickUp channel, made by him).
+// Once a day from TD_PENDING_HOUR (DASHBOARD_TIMEZONE) the last 14 race days
+// are re-checked against the data as it is now -- an issue still there after
+// its race day was never fixed:
+//   - keeps coming back: the same check at the same course on 3+ race days;
+//   - over a week: still wrong 7+ days after the race.
+// Only what's new goes to the channel; a group still there a week after it
+// was posted goes again. Checks that only mean something on race day (video,
+// speed map, RAS times, runners check) are left out, and so is anything the
+// team marked Fixed. Posted keys: td-pending-sent.json in the data folder.
+// CLICKUP_TD_PENDING_CHANNEL_ID overrides the channel, "off" stops it.
+const TD_PENDING_CHANNEL_ID = process.env.CLICKUP_TD_PENDING_CHANNEL_ID || '2kz0m0zv-13496';
+const TD_PENDING_HOUR = Number(process.env.TD_PENDING_HOUR || 10);
+const TD_PENDING_DAYS = 14;
+const TD_PENDING_REPEAT_DAYS = 3;
+const TD_PENDING_OLD_DAYS = 7;
+const TD_PENDING_REPOST_DAYS = 7;
+const TD_PENDING_SKIP = new Set(['missing-video', 'missing-speed-map', 'time-mismatch', 'runner-mismatch']);
+const TD_PENDING_SENT_PATH = path.join(ACTIVITY_LOG_DIR, 'td-pending-sent.json');
+let tdPendingSent = { lastDay: null, keys: {} };
+try {
+  if (fs.existsSync(TD_PENDING_SENT_PATH)) tdPendingSent = { lastDay: null, keys: {}, ...JSON.parse(fs.readFileSync(TD_PENDING_SENT_PATH, 'utf8')) };
+} catch (err) {
+  console.warn(`[race-dashboard] WARNING: could not read ${TD_PENDING_SENT_PATH}: ${err.message} -- starting fresh`);
+}
+const tdPendingState = { lastRunAt: null, lastError: null, running: false, recurring: 0, old: 0, posted: 0 };
+function shortDay(dateStr) {
+  return new Date(`${dateStr}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' });
+}
+async function buildTdPending(today) {
+  const rows = [];
+  for (let d = 1; d <= TD_PENDING_DAYS; d++) {
+    const date = shiftDateStr(today, -d);
+    const { issues } = await currentIssues(date);
+    for (const i of issues) {
+      if (TD_PENDING_SKIP.has(i.code) || issueTracker.statusOf(i.key).status === 'fixed') continue;
+      rows.push({ code: i.code, label: i.label, country: i.country, meeting: i.meeting, rNo: i.rNo, detail: i.detail, date });
+    }
+  }
+  // Keeps coming back: per course, then one line per check + country.
+  const byCourse = new Map();
+  for (const r of rows) {
+    const k = `${r.code}|${r.country}|${r.meeting}`;
+    const g = byCourse.get(k) || { key: `rec|${k}`, code: r.code, label: r.label, country: r.country, meeting: r.meeting, dates: new Set(), races: 0, detail: r.detail, last: r.date };
+    g.dates.add(r.date);
+    g.races++;
+    if (r.date >= g.last) { g.last = r.date; g.detail = r.detail; }
+    byCourse.set(k, g);
+  }
+  const recurring = [...byCourse.values()].filter((g) => g.dates.size >= TD_PENDING_REPEAT_DAYS)
+    .map((g) => ({ key: g.key, code: g.code, label: g.label, country: g.country, meeting: g.meeting, days: g.dates.size, races: g.races, last: g.last, detail: g.detail }));
+  // Over a week: per check + country.
+  const cutoff = shiftDateStr(today, -TD_PENDING_OLD_DAYS);
+  const byCountry = new Map();
+  for (const r of rows.filter((x) => x.date <= cutoff)) {
+    const k = `${r.code}|${r.country}`;
+    const g = byCountry.get(k) || { key: `old|${k}`, code: r.code, label: r.label, country: r.country, races: 0, courses: new Map(), oldest: r.date, detail: r.detail };
+    g.races++;
+    g.courses.set(r.meeting, (g.courses.get(r.meeting) || 0) + 1);
+    if (r.date < g.oldest) g.oldest = r.date;
+    byCountry.set(k, g);
+  }
+  const old = [...byCountry.values()].map((g) => ({
+    key: g.key, code: g.code, label: g.label, country: g.country, races: g.races, oldest: g.oldest, detail: g.detail,
+    courses: [...g.courses.entries()].sort((a, b) => b[1] - a[1]).map(([meeting, races]) => ({ meeting, races })),
+  })).sort((a, b) => b.races - a.races);
+  return { today, recurring, old };
+}
+function tdPendingMessage(data, keys) {
+  const due = (x) => !keys || keys.has(x.key);
+  const recGroups = new Map();
+  for (const g of data.recurring.filter(due)) {
+    const k = `${g.label}|${g.country}`;
+    if (!recGroups.has(k)) recGroups.set(k, []);
+    recGroups.get(k).push(g);
+  }
+  const clip = (s) => (String(s || '').length > 140 ? `${String(s).slice(0, 137)}...` : String(s || ''));
+  // An example only when it says more than the label and a count ("Missing Jockey (1)").
+  const eg = (d) => (!d || /^[^()]*\(\d+\)$/.test(String(d).trim()) ? '' : ` — e.g. ${clip(d)}`);
+  const MAX = 25;
+  const recLines = [...recGroups.values()].sort((a, b) => b.length - a.length).map((list) => {
+    list.sort((a, b) => b.days - a.days);
+    return `- **${list[0].label} · ${list[0].country}**: ${list.map((g) => `${g.meeting} (${g.days} days)`).join(', ')}${eg(list[0].detail)}`;
+  });
+  const oldLines = data.old.filter(due).map((g) => `- **${g.label} · ${g.country}**: ${g.races} race${g.races === 1 ? '' : 's'} since ${shortDay(g.oldest)} (${g.courses.slice(0, 4).map((c) => c.meeting).join(', ')}${g.courses.length > 4 ? ` +${g.courses.length - 4} more` : ''})${eg(g.detail)}`);
+  if (!recLines.length && !oldLines.length) return null;
+  const more = (n) => (n > MAX ? [`- …and ${n - MAX} more (see the Overview for each day)`] : []);
+  return [
+    `**[Race Day Dashboard] TD pending issues** — ${feedDayText(data.today)}`,
+    ...(recLines.length ? ['', `**Keeps coming back** (same problem at the same course on ${TD_PENDING_REPEAT_DAYS}+ race days, last ${TD_PENDING_DAYS} days)`, ...recLines.slice(0, MAX), ...more(recLines.length)] : []),
+    ...(oldLines.length ? ['', `**Not fixed for over a week** (still wrong in the data ${TD_PENDING_OLD_DAYS}+ days after the race)`, ...oldLines.slice(0, MAX), ...more(oldLines.length)] : []),
+    '', `[Open Overview](${PUBLIC_URL}/overview)`,
+  ].join('\n');
+}
+async function dispatchTdPending({ force = false } = {}) {
+  if (!jobOn('td-pending') || tdPendingState.running) return;
+  const today = todayStr();
+  if (!force && (tdPendingSent.lastDay === today || localHour() < TD_PENDING_HOUR)) return;
+  if (!clickup.enabled || TD_PENDING_CHANNEL_ID === 'off') return;
+  tdPendingState.running = true;
+  try {
+    const data = await buildTdPending(today);
+    const nowMs = Date.now();
+    const items = [...data.recurring, ...data.old];
+    const dueKeys = new Set(items.filter((x) => !tdPendingSent.keys[x.key] || nowMs - Date.parse(tdPendingSent.keys[x.key]) >= TD_PENDING_REPOST_DAYS * 86400000).map((x) => x.key));
+    const text = dueKeys.size ? tdPendingMessage(data, dueKeys) : null;
+    if (text) {
+      await clickup.postChat(text, TD_PENDING_CHANNEL_ID);
+      const at = new Date(nowMs).toISOString();
+      dueKeys.forEach((k) => { tdPendingSent.keys[k] = at; });
+      tdPendingState.posted += dueKeys.size;
+    }
+    // A group gone for 30 days is forgotten, so it counts as new if it comes back.
+    for (const [k, at] of Object.entries(tdPendingSent.keys)) if (nowMs - Date.parse(at) > 30 * 86400000) delete tdPendingSent.keys[k];
+    tdPendingSent.lastDay = today;
+    fs.writeFileSync(TD_PENDING_SENT_PATH, JSON.stringify(tdPendingSent), 'utf8');
+    Object.assign(tdPendingState, { lastRunAt: new Date().toISOString(), lastError: null, recurring: data.recurring.length, old: data.old.length });
+  } finally {
+    tdPendingState.running = false;
+  }
+}
+setInterval(() => {
+  dispatchTdPending().catch((err) => { tdPendingState.lastError = err.message; console.warn(`[race-dashboard] WARNING: TD pending issues failed: ${err.message}`); });
+}, 10 * 60 * 1000);
+// What the next TD pending post would hold, without posting (master admins).
+app.get('/api/td-pending/preview', requireAdmin, async (req, res) => {
+  try {
+    const data = await buildTdPending(todayStr());
+    res.json({ ...data, text: tdPendingMessage(data, null) });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
 
 // Missing meeting alerts (25 Oct 2026, per Dinesh: WOODBINE was in the feed
 // and nobody picked it up -- "meetings vandu edukkama irunda oru notification

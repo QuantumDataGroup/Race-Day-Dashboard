@@ -59,6 +59,8 @@ const STATUS_LABELS = {
 // result (31 Oct 2026, per Dinesh: 20 minutes; 1 hour since 6 Nov 2026 --
 // races can start later than scheduled); RESULTS_LATE_MIN overrides.
 const RESULTS_LATE_MIN = Number(process.env.RESULTS_LATE_MIN || 60);
+// Countries whose meetings skip race numbers on purpose (Missing race check).
+const RACE_GAP_EXEMPT = new Set(['FR', 'FRA', 'FRANCE']);
 // Every issue field of a schedule race, emptied -- what an abandoned race
 // gets (buildSchedule; schedule issues are dropped there too).
 const ABANDONED_QUIET = {
@@ -181,6 +183,27 @@ function hasDuplicateJockey(runners, discipline) {
 
 // Count of DISTINCT jockey names that are assigned to more than one runner
 // in this race (e.g. 2 if both "A Smith" and "B Jones" each cover 2+ runners).
+// Jockeys for a race on a later day often aren't declared yet (1 Dec 2026,
+// per Dinesh, from the 25 Nov noise review: AUS / Abu Dhabi races the next
+// day): shown as "pending", not counted as Missing Jockey.
+function jockeysPending(doc) {
+  if (!doc || !doc.rDate || doc.rDate <= todayStr()) return false;
+  // Never within 6 hours of the jump, whatever the date says.
+  const raw = String(doc.rScheduleTimeUTC || '');
+  const t = Date.parse(/(Z|[+-]\d\d:?\d\d)$/i.test(raw) ? raw : `${raw}Z`);
+  return !(Number.isFinite(t) && t - Date.now() < 6 * 60 * 60000);
+}
+// USA: a jockey named for two horses is normal until the trainers choose
+// and one is scratched (same review) -- flagged only from
+// USA_DUP_JOCKEY_FROM_MIN minutes before the jump, when both still run.
+const USA_DUP_JOCKEY_FROM_MIN = 60;
+function dupJockeyTooEarly(doc) {
+  if (!doc || String(doc.rCountry || '').toUpperCase() !== 'USA') return false;
+  const raw = String(doc.rScheduleTimeUTC || '');
+  const t = Date.parse(/(Z|[+-]\d\d:?\d\d)$/i.test(raw) ? raw : `${raw}Z`);
+  return Number.isFinite(t) && t - Date.now() > USA_DUP_JOCKEY_FROM_MIN * 60000;
+}
+
 function countDuplicateJockeyGroups(runners, discipline) {
   if (discipline === 'G') return 0; // no jockeys in greyhound racing
   const counts = jockeyCounts(runners);
@@ -378,22 +401,23 @@ function commentChecks(doc) {
 // and the jockey check (Thoroughbred/Harness only -- Greyhound runners show
 // a trainer column instead and have no jockey-based issue to flag beyond the
 // trainer check already covering them).
-function issueForRunner(runner, discipline, jockeyCountsMap, tabCountsMap) {
+function issueForRunner(runner, discipline, jockeyCountsMap, tabCountsMap, doc) {
   if (runner.isScratched) return '';
   const parts = [];
   const tabIssue = tabIssueForRunner(runner, tabCountsMap || new Map());
   if (tabIssue) parts.push(tabIssue);
   if (discipline !== 'G') {
     if (isBlank(runner.jockey)) {
-      if (!runner.missingJockeyIgnored) parts.push('Missing jockey');
+      if (jockeysPending(doc)) parts.push('Jockey not declared yet');
+      else if (!runner.missingJockeyIgnored) parts.push('Missing jockey');
     } else if (!isPlaceholderJockey(runner.jockey)) {
       const key = String(runner.jockey).trim().toLowerCase();
-      if ((jockeyCountsMap.get(key) || 0) > 1) parts.push('Duplicate jockey (assigned to more than one runner in this race)');
+      if ((jockeyCountsMap.get(key) || 0) > 1 && !dupJockeyTooEarly(doc)) parts.push('Duplicate jockey (assigned to more than one runner in this race)');
     }
   }
   if (isBlank(runner.trainer)) parts.push('Missing trainer');
   if (discipline === 'T' && runner.hasFormLines === false) parts.push(formLinesIssueLabel(runner.formLinesByClient));
-  if (discipline === 'T' && isAgeIssue(runner)) parts.push(`Horse age issue (${runner.age} years, over ${MAX_EXPECTED_HORSE_AGE})`);
+  if (discipline === 'T' && isAgeIssue(runner, doc)) parts.push(`Horse age issue (${ageProblem(runner, doc)})`);
   if (discipline === 'T' && !runner.runnerComment) parts.push('Missing runner comment');
   if (discipline === 'T' && commentTabWrong([runner], discipline).length) parts.push(`Comment tab wrong (says ${runner.runnerCommentTab}, now ${runner.tabNo})`);
   if (discipline === 'T' && runner.commentAbout) parts.push(`Comment names wrong horse (${runner.commentAbout})`);
@@ -420,16 +444,47 @@ function issueForRunner(runner, discipline, jockeyCountsMap, tabCountsMap) {
 // Age checked no issue anda madhiri check mark poda podunga" (highlight the
 // age flag, but let someone manually confirm "checked, no issue" to clear
 // it, same pattern as the existing "Confirm no form" override).
-function isAgeIssue(runner) {
-  if (runner.ageIssueIgnored) return false;
+//
+// The foal year rule (1 Dec 2026, per Dinesh, from the 25 Nov noise review:
+// every horse flagged at 11-13 was a real old horse -- Punchestown and
+// Southwell jumpers, Japan, Chile). The runner's slug ends in its foal year
+// ("t-raging_monkey-aus-2015"): an age that doesn't match it (more than a
+// year out, for birthdays) is flagged whatever the age. Otherwise only a
+// really old horse is: over AGE_LIMIT_JUMPS in a jumps race (hurdle, chase,
+// NH flat), over AGE_LIMIT_FLAT on the flat. Without a race (old callers),
+// the plain MAX_EXPECTED_HORSE_AGE rule.
+const AGE_LIMIT_FLAT = 12;
+const AGE_LIMIT_JUMPS = 14;
+const JUMPS_RE = /hurdle|chase|steeple|nh flat|bumper|national hunt/i;
+function isJumpsRace(doc) {
+  return JUMPS_RE.test(`${doc.rName || ''} ${doc.rDisplayName || ''} ${doc.rClass || ''}`);
+}
+function slugFoalYear(slug) {
+  const m = /-(\d{4})$/.exec(String(slug || ''));
+  const y = m ? Number(m[1]) : null;
+  return y && y > 1975 && y <= new Date().getUTCFullYear() ? y : null;
+}
+// Why this runner's age is a problem, or null.
+function ageProblem(runner, doc) {
+  if (runner.ageIssueIgnored) return null;
   const n = Number(runner.age);
-  return Number.isFinite(n) && n > MAX_EXPECTED_HORSE_AGE;
+  if (!Number.isFinite(n) || n <= 0) return null;
+  if (!doc) return n > MAX_EXPECTED_HORSE_AGE ? `${n} years, over ${MAX_EXPECTED_HORSE_AGE}` : null;
+  const raceYear = Number(String(doc.rDate || '').slice(0, 4)) || new Date().getUTCFullYear();
+  const foal = slugFoalYear(runner.runnerSlug);
+  if (foal && Math.abs(raceYear - foal - n) > 1) return `${n} years, but foaled ${foal} (${raceYear - foal})`;
+  const jumps = isJumpsRace(doc);
+  const limit = jumps ? AGE_LIMIT_JUMPS : AGE_LIMIT_FLAT;
+  return n > limit ? `${n} years, over ${limit} for ${jumps ? 'jumps' : 'the flat'}` : null;
+}
+function isAgeIssue(runner, doc) {
+  return Boolean(ageProblem(runner, doc));
 }
 
-function countAgeIssues(runners, discipline) {
+function countAgeIssues(runners, discipline, doc) {
   if (discipline !== 'T') return null;
   if (!Array.isArray(runners)) return 0;
-  return runners.filter((r) => !r.isScratched && isAgeIssue(r)).length;
+  return runners.filter((r) => !r.isScratched && isAgeIssue(r, doc)).length;
 }
 
 // The Default (no-client) racecard feed can be missing form lines for a
@@ -498,12 +553,17 @@ function buildSchedule(docs, dateStr) {
       startUtc: doc.rScheduleTimeUTC || null, // Overview countdown (Oct 2026)
       rClass: doc.rClass || '',
       rPrizeMoney: doc.rPrizeMoney || '',
-      missingJockeyCount: countMissingJockeys(doc.runners, doc.rDiscipline),
-      duplicateJockeyCount: countDuplicateJockeyGroups(doc.runners, doc.rDiscipline),
+      // Second source (server.js applyTimeMismatch, 1 Dec 2026).
+      sourceMissingRaces: Array.isArray(doc.sourceMissingRaces) ? doc.sourceMissingRaces : [],
+      sourceMissingFrom: doc.sourceMissingFrom || null,
+      sourceAbandoned: doc.sourceAbandoned || null,
+      missingJockeyCount: jockeysPending(doc) ? 0 : countMissingJockeys(doc.runners, doc.rDiscipline),
+      pendingJockeyCount: jockeysPending(doc) ? countMissingJockeys(doc.runners, doc.rDiscipline) || 0 : 0,
+      duplicateJockeyCount: dupJockeyTooEarly(doc) ? 0 : countDuplicateJockeyGroups(doc.runners, doc.rDiscipline),
       tabIssueCount: countTabNoIssues(doc.runners),
       missingTrainerCount: countMissingTrainers(doc.runners),
       missingFormCount: countMissingFormLines(doc.runners, doc.rDiscipline),
-      ageIssueCount: countAgeIssues(doc.runners, doc.rDiscipline),
+      ageIssueCount: countAgeIssues(doc.runners, doc.rDiscipline, doc),
       missingRunnerCommentCount: countMissingRunnerComments(doc.runners, doc.rDiscipline),
       // Race-level (not per-runner), attached server-side the same way as
       // hasVideo -- `doc.hasRaceComment` is null for non-Thoroughbred races
@@ -577,7 +637,7 @@ function buildSchedule(docs, dateStr) {
 
     for (const rNo of raceNos) {
       const {
-        id, clock, startUtc, rClass, rPrizeMoney, missingJockeyCount, duplicateJockeyCount, tabIssueCount,
+        id, clock, startUtc, rClass, rPrizeMoney, sourceMissingRaces, sourceMissingFrom, sourceAbandoned, missingJockeyCount, pendingJockeyCount, duplicateJockeyCount, tabIssueCount,
         missingTrainerCount, missingFormCount, ageIssueCount, missingRunnerCommentCount, missingRaceComment, scratchedInComment, commentTabWrong, commentChecks, commentVersionIssues, status, resultString, isTrial, missingVideo, videoUrl, missingSpeedMap,
         missingScratching, missingScratchingNames, runnerMismatch, runnerMismatchCount, runnerCheckLines, timeMismatch, integrityChecks,
       } = g.races.get(rNo);
@@ -620,6 +680,10 @@ function buildSchedule(docs, dateStr) {
             gapMinutes,
             highlighted,
             missingJockeyCount,
+            pendingJockeyCount,
+            sourceMissingRaces,
+            sourceMissingFrom,
+            sourceAbandoned,
             missingJockeysFlagged: missingJockeyCount > MISSING_JOCKEY_BORDER_THRESHOLD,
             duplicateJockeyCount,
             badTime: Boolean(badTimeReason),
@@ -695,6 +759,37 @@ function buildSchedule(docs, dateStr) {
       }
     }
 
+    // Races missing from the meeting (1 Dec 2026, per Dinesh: Japan OHI's R2
+    // was missing until he fixed it -- "except FR thawara, matta ella
+    // countrykku check pannunga naduvula races missing irukkanu"): a gap in
+    // the race numbers from R1 up to the last race. The issue sits on the
+    // race after the gap (so the Overview, tickets and popup get it); the
+    // grid's empty cell shows "Missing". France skips race numbers in its
+    // own programme (11 FR meetings in Nov 2026, no other country had a gap).
+    const missingRaceNos = [];
+    if (!RACE_GAP_EXEMPT.has(String(g.country || '').toUpperCase())) {
+      let prev = 0;
+      for (const n of raceNos) {
+        const race = races[n];
+        if (n - prev > 1 && race && race.status !== 'abandoned') {
+          race.missingRaceNos = [];
+          for (let k = prev + 1; k < n; k++) race.missingRaceNos.push(k);
+          missingRaceNos.push(...race.missingRaceNos);
+        }
+        prev = n;
+      }
+    }
+    // The second source's races we don't have (the last races of a meeting too).
+    for (const n of raceNos) {
+      const race = races[n];
+      if (!race || !race.sourceMissingRaces || !race.sourceMissingRaces.length || race.status === 'abandoned') continue;
+      const extraNos = race.sourceMissingRaces.filter((k) => !missingRaceNos.includes(k));
+      if (!extraNos.length) continue;
+      race.missingRaceNos = [...new Set([...(race.missingRaceNos || []), ...extraNos])].sort((a, b) => a - b);
+      race.missingRaceSource = race.sourceMissingFrom;
+      missingRaceNos.push(...extraNos);
+    }
+
     // Meeting-level issue summary -- true if ANY race at this meeting has
     // that kind of issue. Drives the "Issue" filter dropdown (Missing Jockey
     // / Duplicate Jockey / Missing TAB / Missing Trainer / Schedule Issue /
@@ -723,6 +818,7 @@ function buildSchedule(docs, dateStr) {
     const integrityCodes = new Set();
     let hasScheduleIssue = false;
     let hasAbandoned = false;
+    let hasSourceAbandoned = false;
     for (const rNo of raceNos) {
       const race = races[rNo];
       if (!race) continue;
@@ -746,12 +842,15 @@ function buildSchedule(docs, dateStr) {
       (race.integrityChecks || []).forEach((c) => integrityCodes.add(c.code));
       if (race.badTime) hasScheduleIssue = true;
       if (race.status === 'abandoned') hasAbandoned = true;
+      if (race.sourceAbandoned) hasSourceAbandoned = true;
     }
-    const hasAnyIssue = hasMissingJockey || hasDuplicateJockey || hasMissingTab || hasMissingTrainer || hasMissingForm || hasAgeIssue || hasMissingRunnerComment || hasMissingVideo || hasMissingSpeedMap || hasMissingScratching || hasRunnerMismatch || hasMissingResults || hasTimeMismatch || hasMissingRaceComment || hasScratchedInComment || hasCommentTabWrong || commentCheckCodes.size > 0 || integrityCodes.size > 0 || hasScheduleIssue;
+    const hasMissingRace = missingRaceNos.length > 0;
+    const hasAnyIssue = hasSourceAbandoned || hasMissingRace || hasMissingJockey || hasDuplicateJockey || hasMissingTab || hasMissingTrainer || hasMissingForm || hasAgeIssue || hasMissingRunnerComment || hasMissingVideo || hasMissingSpeedMap || hasMissingScratching || hasRunnerMismatch || hasMissingResults || hasTimeMismatch || hasMissingRaceComment || hasScratchedInComment || hasCommentTabWrong || commentCheckCodes.size > 0 || integrityCodes.size > 0 || hasScheduleIssue;
 
     meetings.push({
       meeting: g.meeting, country: g.country, discipline: g.discipline, isTAB: g.isTAB, meetingType: g.meetingType || null,
       hasMissingJockey, hasDuplicateJockey, hasMissingTab, hasMissingTrainer, hasMissingForm, hasAgeIssue, hasMissingRunnerComment, hasMissingVideo, hasMissingSpeedMap, hasMissingScratching, hasRunnerMismatch, hasMissingResults, hasTimeMismatch, hasMissingRaceComment, hasScratchedInComment, hasCommentTabWrong, commentCheckCodes: [...commentCheckCodes], integrityCodes: [...integrityCodes], hasScheduleIssue, hasAnyIssue, hasAbandoned,
+      hasMissingRace, missingRaceNos, hasSourceAbandoned,
       scheduleNote,
       races,
     });
@@ -908,7 +1007,7 @@ function pickSpotlights(byStyle, country) {
 // need the whole meeting (gaps between races, later races' results) are
 // left out; the page keeps those from the grid.
 // The integrity checks need the whole day's races (and weeks of history).
-const MEETING_WIDE_ISSUES = new Set(['schedule-issue', 'missing-results', ...Object.keys(INTEGRITY_CHECKS)]);
+const MEETING_WIDE_ISSUES = new Set(['schedule-issue', 'missing-results', 'missing-race', ...Object.keys(INTEGRITY_CHECKS)]);
 function popupIssues(doc) {
   try {
     const schedule = buildSchedule([doc], doc.rDate);
@@ -986,7 +1085,7 @@ function buildRaceDetail(doc) {
       // Thoroughbred only (18 Sep 2026, per Dinesh).
       formFigures: r.formFigures || null,
       isScratched: Boolean(r.isScratched),
-      issue: abandoned ? '' : issueForRunner(r, doc.rDiscipline, counts, tabCounts),
+      issue: abandoned ? '' : issueForRunner(r, doc.rDiscipline, counts, tabCounts, doc),
       // Runner check issues with their keys (popup Ignore buttons).
       runnerCheckItems: Array.isArray(r.runnerCheckItems) && !r.isScratched && !abandoned ? r.runnerCheckItems : [],
     }));
@@ -1146,7 +1245,7 @@ function buildIssuesReport(docs, dateStr) {
     const tabIssueCount = countTabNoIssues(doc.runners);
     const missingTrainerCount = countMissingTrainers(doc.runners);
     const missingFormCount = countMissingFormLines(doc.runners, doc.rDiscipline) || 0;
-    const ageIssueCount = countAgeIssues(doc.runners, doc.rDiscipline) || 0;
+    const ageIssueCount = countAgeIssues(doc.runners, doc.rDiscipline, doc) || 0;
     const isDuplicateRaceNo = (agg.raceNoCounts.get(doc.rNo) || 0) > 1;
     const isPlaceholderTime = Boolean(clock) && clock.label === '00:00';
     const isDuplicateTime = Boolean(clock) && !isPlaceholderTime && (agg.labelCounts.get(clock.label) || 0) > 1;
@@ -1160,7 +1259,7 @@ function buildIssuesReport(docs, dateStr) {
     if (tabIssueCount > 0) issues.push(`Tab number issue x${tabIssueCount} (missing/zero/duplicate)`);
     if (missingTrainerCount > 0) issues.push(`Missing trainer x${missingTrainerCount}`);
     if (missingFormCount > MISSING_FORM_BORDER_THRESHOLD) issues.push(`Missing form lines x${missingFormCount}`);
-    if (ageIssueCount > 0) issues.push(`Horse age issue x${ageIssueCount} (over ${MAX_EXPECTED_HORSE_AGE})`);
+    if (ageIssueCount > 0) issues.push(`Horse age issue x${ageIssueCount}`);
     if (isPlaceholderTime) issues.push('Placeholder scheduled time (00:00)');
     if (isDuplicateTime) issues.push(`Duplicate scheduled time (${clock.label}) with another race at this meeting`);
     if (deriveRaceStatus(doc) === 'abandoned') issues.push('Race abandoned');
@@ -1597,6 +1696,8 @@ function raceIssueList(race) {
   (race.integrityChecks || []).forEach((c) => out.push({
     code: c.code, text: `${INTEGRITY_CHECKS[c.code] ? INTEGRITY_CHECKS[c.code].label : c.code} (${c.text})`, ...(c.ignorable ? { key: c.key } : {}),
   }));
+  if (race.missingRaceNos && race.missingRaceNos.length) add('missing-race', `Race missing (${race.missingRaceNos.map((n) => `R${n}`).join(', ')} not in the meeting${race.missingRaceSource ? `, ${race.missingRaceSource} has ${race.missingRaceNos.length === 1 ? 'it' : 'them'}` : ''})`);
+  if (race.sourceAbandoned) add('source-abandoned', `Abandoned at source (${race.sourceAbandoned} says abandoned, open in ours)`);
   if (race.badTime) add('schedule-issue', `Schedule Issue (${race.badTimeReason})`);
   else if (race.highlighted) add('schedule-issue', `Schedule Issue (${race.gapMinutes} min after the previous race)`);
   return out;
@@ -1643,7 +1744,7 @@ const ISSUE_LABELS = {
   'missing-trainer': 'Missing trainer', 'missing-form': 'Missing form lines', 'age-issue': 'Horse age issue',
   'missing-runner-comment': 'Missing runner comment', 'missing-video': 'Missing video', 'missing-speed-map': 'Missing speed map',
   'missing-scratching': 'Scratching not updated', 'runner-mismatch': 'Runner missing / mismatched', 'missing-results': 'Results missing', 'time-mismatch': 'Time mismatch',
-  'missing-race-comment': 'Missing race comment', 'schedule-issue': 'Schedule issue',
+  'missing-race-comment': 'Missing race comment', 'schedule-issue': 'Schedule issue', 'missing-race': 'Race missing', 'source-abandoned': 'Abandoned at source',
   'scratched-in-comment': 'Scratched runner in comment', 'comment-tab': 'Comment tab wrong',
   ...Object.fromEntries(Object.entries(COMMENT_CHECKS).map(([code, c]) => [code, c.label])),
   ...Object.fromEntries(Object.entries(INTEGRITY_CHECKS).map(([code, c]) => [code, c.label])),
@@ -1695,7 +1796,11 @@ function renderMeetingsTable(meetings, maxRaceNo, dateStr, includeTrials) {
         const meetingRaceIssues = [];
         const cells = cols.map((n) => {
           const race = m.races[n];
-          if (!race) return '<td class="cell empty">&mdash;</td>';
+          if (!race) {
+            // A race missing from the middle of the meeting (Missing race check).
+            if ((m.missingRaceNos || []).includes(n)) return `<td class="cell empty missing-race-cell" title="R${n} is missing from this meeting">R${n}<br>Missing</td>`;
+            return '<td class="cell empty">&mdash;</td>';
+          }
 
           let cls = 'cell time clickable';
           if (race.resultString) cls += ' has-result';
@@ -1728,6 +1833,8 @@ function renderMeetingsTable(meetings, maxRaceNo, dateStr, includeTrials) {
           if (race.ageIssueFlagged) otherIssueFlags.push('horse-age-issue');
           if (race.missingRunnerCommentFlagged) otherIssueFlags.push('missing-runner-comment');
           if (race.missingRaceComment) otherIssueFlags.push('missing-race-comment');
+          if (race.missingRaceNos && race.missingRaceNos.length) otherIssueFlags.push('missing-race');
+          if (race.sourceAbandoned) otherIssueFlags.push('source-abandoned');
           if (race.scratchedInComment && race.scratchedInComment.length) otherIssueFlags.push('scratched-in-comment');
           if (race.commentTabWrong && race.commentTabWrong.length) otherIssueFlags.push('comment-tab');
           (race.commentChecks || []).forEach((c) => otherIssueFlags.push(c.code));
@@ -1739,6 +1846,7 @@ function renderMeetingsTable(meetings, maxRaceNo, dateStr, includeTrials) {
           if (race.rClass) titleParts.push(`Class: ${race.rClass}`);
           if (race.rPrizeMoney) titleParts.push(`Prize: ${race.rPrizeMoney}`);
           if (race.resultString) titleParts.push(`Result (tab numbers, 1st-4th): ${race.resultString}`);
+          if (race.pendingJockeyCount) titleParts.push(`Jockeys not declared yet (${race.pendingJockeyCount})`);
           if (raceIssueLines.length) titleParts.push(`Issues: ${raceIssueLines.join(', ')}`);
           titleParts.push('Click for runner details');
 
@@ -1803,6 +1911,8 @@ function renderMeetingsTable(meetings, maxRaceNo, dateStr, includeTrials) {
         if (m.hasCommentTabWrong) issueCodes.push('commenttab');
         (m.commentCheckCodes || []).forEach((code) => issueCodes.push(COMMENT_CHECKS[code].filter));
         (m.integrityCodes || []).forEach((code) => issueCodes.push(INTEGRITY_CHECKS[code].filter));
+        if (m.hasMissingRace) issueCodes.push('missingrace');
+        if (m.hasSourceAbandoned) issueCodes.push('sourceabandoned');
         if (m.hasScheduleIssue) issueCodes.push('scheduleissue');
         // Tooltip lists exactly which category(ies) triggered the "Issue"
         // pill -- added 10 Aug 2026 after a real support ticket where the
@@ -1829,6 +1939,8 @@ function renderMeetingsTable(meetings, maxRaceNo, dateStr, includeTrials) {
         if (m.hasCommentTabWrong) issueReasons.push('Comment tab wrong');
         (m.commentCheckCodes || []).forEach((code) => issueReasons.push(COMMENT_CHECKS[code].label));
         (m.integrityCodes || []).forEach((code) => issueReasons.push(INTEGRITY_CHECKS[code].label));
+        if (m.hasMissingRace) issueReasons.push(`Race missing (${m.missingRaceNos.map((n) => `R${n}`).join(', ')})`);
+        if (m.hasSourceAbandoned) issueReasons.push('Abandoned at source');
         if (m.hasScheduleIssue) issueReasons.push('Schedule Issue');
         const abandonedTag = m.hasAbandoned ? '<span class="abandoned-tag" title="At least one race at this meeting is abandoned">ABBN</span>' : '';
         // Trailing "Status" column (15 Sep 2026, per Dinesh, a reference

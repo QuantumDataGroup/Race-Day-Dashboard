@@ -115,6 +115,7 @@ function parseNedsSiteMeetings(html) {
         rNo: Number(r.RaceNumber),
         id: String(r.EventID || '').replace(/^racingform-betmakers-/, ''),
         final: /final|result|abandon/i.test(r.Status || ''),
+        abandoned: /abandon/i.test(r.Status || ''), // second source check (server.js, 1 Dec 2026)
         // Start time (UTC ms). Neds is an Australian site and dates overseas
         // meetings by the AUS day (Canada's 2 Oct evening shows as 3 Oct), so
         // its races are matched to ours by start time, not date + number.
