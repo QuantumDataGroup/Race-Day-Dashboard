@@ -643,6 +643,14 @@ popup keeps the grid's copy and shows each as a line (`integrityLinesHtml`). The
   60 min before the jump (`dupJockeyTooEarly`). A later day's race (and 6 h+ away) with no jockey
   shows "Jockeys not declared yet" in the cell title, not Missing Jockey (`jockeysPending`).
 - Each has a System Health row and an on/off switch (`JOB_SWITCHES`).
+- **Trader-ready** (grid "Trader" column + summary bar over each grid, all in dashboard.html
+  `updateTraderRow` / `renderTraderSummaries`): only races not run yet count (no result, not
+  abandoned). A critical issue (`TRADER_CRITICAL`: wrong field, horse in two races, race
+  missing, scratching, runner mismatch, missing/duplicate jockey, TAB number, time wrong,
+  results missing, abandoned at source, barrier/distance) = Not ready; only other issues =
+  Minor; none = Ready; all run = "All run". Read from the cells' `data-otherissue-flags`, so
+  an Ignore updates it at once. "Not ready only" is a filter in `applyFilters`. On a phone the
+  pill is icon only.
 
 ### Metropolitan meetings (Racing Australia, 6 Nov 2026)
 A "METROPOLITAN" label under the meeting name on the grid and in the race popup

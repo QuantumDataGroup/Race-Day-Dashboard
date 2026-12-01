@@ -1779,7 +1779,7 @@ function collectIssues(schedule) {
 
 function renderMeetingsTable(meetings, maxRaceNo, dateStr, includeTrials) {
   const cols = Array.from({ length: maxRaceNo }, (_, i) => i + 1);
-  const headerCells = cols.map((n) => `<th>R${n}</th>`).join('') + '<th class="status-col">Status</th>';
+  const headerCells = cols.map((n) => `<th>R${n}</th>`).join('') + '<th class="trader-col" title="Ready for the Trader? Races not run yet only">Trader</th><th class="status-col">Status</th>';
 
   let lastCountry = null;
   const rows = meetings.length
@@ -1886,7 +1886,7 @@ function renderMeetingsTable(meetings, maxRaceNo, dateStr, includeTrials) {
         let countryHeaderRow = '';
         if (m.country !== lastCountry) {
           lastCountry = m.country;
-          countryHeaderRow = `<tr class="country-header-row" data-country="${escapeHtml(m.country)}"><td colspan="${cols.length + 2}">${countryFlagImg(m.country)} ${escapeHtml(m.country)}</td></tr>\n`;
+          countryHeaderRow = `<tr class="country-header-row" data-country="${escapeHtml(m.country)}"><td colspan="${cols.length + 3}">${countryFlagImg(m.country)} ${escapeHtml(m.country)}</td></tr>\n`;
         }
 
         const tabMeetingValue = m.isTAB ? 'tab' : 'nontab';
@@ -1998,11 +1998,11 @@ function renderMeetingsTable(meetings, maxRaceNo, dateStr, includeTrials) {
           `<span class="meeting-tags-group">${tabMeetingTag}${abandonedTag}${downloadWidget}${mIssueCount}${mToggle}</span>` +
           `</div><div class="m-races" hidden></div></td>`;
 
-        return `${countryHeaderRow}<tr class="meeting-row" data-country="${escapeHtml(m.country)}" data-tabmeeting="${tabMeetingValue}" data-issues="${issueCodes.join(' ')}" data-hasissue="${m.hasAnyIssue}" data-meeting="${escapeHtml(String(m.meeting || '').toLowerCase())}" data-meeting-name="${escapeHtml(m.meeting || '')}">${meetingCell}${cells}<td class="status-cell">${statusIcon}</td></tr>`;
+        return `${countryHeaderRow}<tr class="meeting-row" data-country="${escapeHtml(m.country)}" data-tabmeeting="${tabMeetingValue}" data-issues="${issueCodes.join(' ')}" data-hasissue="${m.hasAnyIssue}" data-meeting="${escapeHtml(String(m.meeting || '').toLowerCase())}" data-meeting-name="${escapeHtml(m.meeting || '')}">${meetingCell}${cells}<td class="trader-cell"></td><td class="status-cell">${statusIcon}</td></tr>`;
       }).join('\n')
-    : `<tr><td class="empty-state" colspan="${cols.length + 2}">No meetings.</td></tr>`;
+    : `<tr><td class="empty-state" colspan="${cols.length + 3}">No meetings.</td></tr>`;
 
-  const noMatchRow = `<tr class="no-match-row" hidden><td class="empty-state" colspan="${cols.length + 2}">No meetings match the selected filters.</td></tr>`;
+  const noMatchRow = `<tr class="no-match-row" hidden><td class="empty-state" colspan="${cols.length + 3}">No meetings match the selected filters.</td></tr>`;
 
   return `<div class="table-scroll"><table style="--race-cols:${maxRaceNo}">
     <thead><tr><th style="text-align:left;">Meeting</th>${headerCells}</tr></thead>
@@ -2089,6 +2089,7 @@ function renderHtml(dateStr, schedule, options = {}) {
       <h2><i class="fa-regular fa-calendar-days"></i> ${escapeHtml(disciplineLabel(disc))} Race Schedule</h2>
       <span class="disc-section-count">Showing ${meetings.length} meeting${meetings.length === 1 ? '' : 's'}</span>
     </div>
+    <div class="trader-summary" hidden></div>
     ${renderMeetingsTable(meetings, maxRaceNo, dateStr, includeTrials)}
   </section>`;
   }).join('\n');
