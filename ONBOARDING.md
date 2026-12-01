@@ -651,6 +651,11 @@ popup keeps the grid's copy and shows each as a line (`integrityLinesHtml`). The
   Minor; none = Ready; all run = "All run". Read from the cells' `data-otherissue-flags`, so
   an Ignore updates it at once. "Not ready only" is a filter in `applyFilters`. On a phone the
   pill is icon only.
+- **Not-ready alerts** (`dispatchNotReadyAlerts`, every 2 min): a race starting in the next
+  `NOT_READY_ALERT_MIN` (30) min that still has one of those critical issues (server copy:
+  `NOT_READY_CODES`; a gap-only schedule issue doesn't count) goes to the "Wrong field" ClickUp
+  channel, once per race and set of issues. Admin preview, nothing sent:
+  `GET /api/not-ready/preview?min=1440`.
 
 ### Metropolitan meetings (Racing Australia, 6 Nov 2026)
 A "METROPOLITAN" label under the meeting name on the grid and in the race popup
