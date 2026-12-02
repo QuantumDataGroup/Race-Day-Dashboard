@@ -5785,6 +5785,75 @@ setInterval(() => {
 }, 10 * 60 * 1000);
 // What the next TD pending post would hold, without posting (master admins).
 // What the Not-ready alert would post now, nothing sent. ?min= widens the window.
+// Noise report (2 Dec 2026, per Dinesh): which checks the team ignores most
+// and which issues go away by themselves, to tighten the rules behind them.
+// Read only: the activity log's Ignore actions plus the issue history.
+// ?days=14 (1-40), ?format=text for a plain summary.
+function ignoreActivity(days) {
+  const nowMs = Date.now();
+  const since = nowMs - days * 86400000;
+  const keys = new Set();
+  for (let t = since; t < nowMs; t += 86400000) keys.add(monthKey(new Date(t)));
+  keys.add(monthKey(new Date(nowMs)));
+  const byCheck = {};
+  const byUser = {};
+  let total = 0;
+  let undone = 0;
+  const pattern = (d) => String(d || '').replace(/\d+(\.\d+)?/g, '#').replace(/\s+/g, ' ').trim().slice(0, 120);
+  for (const key of keys) {
+    for (const e of readEntries(monthFilePath(ACTIVITY_LOG_DIR, key), ADMIN_LOG_TAIL_BYTES)) {
+      if (Date.parse(e.time) < since) continue;
+      if (e.action === 'undo-confirm' || e.action === 'ticket-unignore') { undone++; continue; }
+      if (e.action !== 'confirm' && e.action !== 'ticket-ignore') continue;
+      const detail = String(e.detail || '');
+      const cut = detail.indexOf(':');
+      const check = e.action === 'ticket-ignore' ? 'Ticket' : (cut > 0 ? detail.slice(0, cut) : detail).replace(/ (ignored|un-ignored|checked)$/, '').trim();
+      const rest = cut > 0 ? detail.slice(cut + 1).trim() : '';
+      const c = byCheck[check] || (byCheck[check] = { check, count: 0, users: {}, items: {} });
+      c.count++;
+      total++;
+      if (e.user) { c.users[e.user] = (c.users[e.user] || 0) + 1; byUser[e.user] = (byUser[e.user] || 0) + 1; }
+      // Integrity ignores are "<race>: <text>" -- the text says which check.
+      const item = check === 'Integrity check' ? pattern(rest.slice(rest.indexOf(':') + 1)) : pattern(rest);
+      if (item) c.items[item] = (c.items[item] || 0) + 1;
+    }
+  }
+  const top = (o, n) => Object.entries(o).sort((a, b) => b[1] - a[1]).slice(0, n).map(([text, count]) => ({ text, count }));
+  return {
+    total, undone, byUser,
+    byCheck: Object.values(byCheck).sort((a, b) => b.count - a.count).map((c) => ({ check: c.check, count: c.count, users: c.users, top: top(c.items, 5) })),
+  };
+}
+
+function noiseReportText(r) {
+  const lines = [`Noise report · last ${r.days} days (${r.from} to ${r.to})`, ''];
+  lines.push(`Ignores: ${r.ignores.total} (undone ${r.ignores.undone})`);
+  for (const c of r.ignores.byCheck) {
+    lines.push(`- ${c.check}: ${c.count}`);
+    for (const t of c.top.slice(0, 3)) lines.push(`    ${t.count}x ${t.text}`);
+  }
+  lines.push('', 'Issues -- found · gone again within 10 min (flicker) · marked Fixed while still in the data · ran with it · median minutes open:');
+  for (const c of r.issues) {
+    lines.push(`- ${c.code}: ${c.found} on ${c.days} day(s) · flicker ${c.flicker} (${c.flickerPct}%) · fixed-but-still ${c.markedFixedStill} · ran with ${c.ranWith} · median ${c.medianOpenMin == null ? '-' : c.medianOpenMin}`);
+    for (const p of c.patterns.slice(0, 3)) lines.push(`    ${p.count}x ${p.text}`);
+  }
+  return lines.join('\n');
+}
+
+app.get('/api/admin/noise-report', requireAdmin, (req, res) => {
+  try {
+    const days = Math.min(Math.max(Number(req.query.days) || 14, 1), 40);
+    const to = todayStr();
+    const dates = [];
+    for (let i = days - 1; i >= 0; i--) dates.push(shiftDateStr(to, -i));
+    const report = { days, from: dates[0], to, ignores: ignoreActivity(days), issues: issueTracker.noiseStats(dates) };
+    if (req.query.format === 'text') return res.type('text/plain; charset=utf-8').send(noiseReportText(report));
+    res.json(report);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 app.get('/api/not-ready/preview', requireAdmin, async (req, res) => {
   try {
     const nowMs = Date.now();

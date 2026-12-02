@@ -656,6 +656,11 @@ popup keeps the grid's copy and shows each as a line (`integrityLinesHtml`). The
   `NOT_READY_CODES`; a gap-only schedule issue doesn't count) goes to the "Wrong field" ClickUp
   channel, once per race and set of issues. Admin preview, nothing sent:
   `GET /api/not-ready/preview?min=1440`.
+- **Noise report** (2 Dec 2026, admin, read only): `GET /api/admin/noise-report?days=14`
+  (`&format=text` for a plain summary). Ignores per check from the activity log, and per issue
+  code from the issue history (`issueTracker.noiseStats`): found, gone again within 10 min
+  (flicker), marked Fixed while still in the data, ran with it, top wordings. Used to tighten
+  the checks that make the most noise.
 
 ### Metropolitan meetings (Racing Australia, 6 Nov 2026)
 A "METROPOLITAN" label under the meeting name on the grid and in the race popup
