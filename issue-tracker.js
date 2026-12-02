@@ -167,6 +167,57 @@ function createIssueTracker({ dir, now = () => new Date() }) {
     return { ...stats, byType, byCountry, byPerson, missed };
   }
 
+  // Noise report (2 Dec 2026, per Dinesh): per issue code over some race
+  // dates -- how often it shows, how often it goes away again within
+  // flickerMin minutes (a check that flips on and off), how often the team
+  // marks it Fixed while the data still has it (likely a false alarm), how
+  // many races ran with it, and its most common wordings (numbers -> #).
+  function noiseStats(dateStrs, { flickerMin = 10 } = {}) {
+    const byCode = {};
+    const nowMs = now().getTime();
+    const pattern = (d) => String(d || '').replace(/\d+(\.\d+)?/g, '#').replace(/\s+/g, ' ').trim().slice(0, 120);
+    for (const dateStr of dateStrs) {
+      const h = loadHistory(dateStr);
+      for (const [key, e] of Object.entries(h.issues || {})) {
+        const c = byCode[e.code] || (byCode[e.code] = { code: e.code, found: 0, days: new Set(), flicker: 0, clearedByData: 0, markedFixedStill: 0, waitingSource: 0, ranWith: 0, openMin: [], patterns: {}, meetings: {} });
+        const w = workflow[key];
+        c.found++;
+        c.days.add(dateStr);
+        const first = Date.parse(e.firstSeen);
+        const byData = e.resolvedAt && e.resolvedBy === 'data' ? Date.parse(e.resolvedAt) : null;
+        if (byData) {
+          c.clearedByData++;
+          if (byData - first <= flickerMin * 60000) c.flicker++;
+          else c.openMin.push((byData - first) / 60000);
+        }
+        if (w && w.status === 'fixed' && !byData) c.markedFixedStill++;
+        if (w && w.status === 'waiting_source') c.waitingSource++;
+        const fixedAt = (w && w.status === 'fixed' && w.fixedAt) || e.resolvedAt || null;
+        const start = Date.parse(e.startUtc || '');
+        if (Number.isFinite(start) && start <= nowMs && first < start && (!fixedAt || Date.parse(fixedAt) > start)) c.ranWith++;
+        const p = pattern(e.detail);
+        c.patterns[p] = (c.patterns[p] || 0) + 1;
+        const m = `${e.meeting || '?'} (${e.country || '?'})`;
+        c.meetings[m] = (c.meetings[m] || 0) + 1;
+      }
+    }
+    const top = (o, n) => Object.entries(o).sort((a, b) => b[1] - a[1]).slice(0, n).map(([text, count]) => ({ text, count }));
+    return Object.values(byCode).map((c) => ({
+      code: c.code,
+      found: c.found,
+      days: c.days.size,
+      flicker: c.flicker,
+      flickerPct: c.found ? Math.round((c.flicker / c.found) * 100) : 0,
+      clearedByData: c.clearedByData,
+      markedFixedStill: c.markedFixedStill,
+      waitingSource: c.waitingSource,
+      ranWith: c.ranWith,
+      medianOpenMin: c.openMin.length ? Math.round(c.openMin.sort((a, b) => a - b)[Math.floor(c.openMin.length / 2)]) : null,
+      patterns: top(c.patterns, 5),
+      meetings: top(c.meetings, 3),
+    })).sort((a, b) => b.found - a.found);
+  }
+
   function firstSeen(dateStr, key) {
     const e = loadHistory(dateStr).issues[key];
     return e ? e.firstSeen : null;
@@ -180,7 +231,7 @@ function createIssueTracker({ dir, now = () => new Date() }) {
     return e.resolvedAt && e.resolvedBy === 'data' ? 'fixed' : 'still';
   }
 
-  return { recordIssues, statusOf, setStatus, dayStats, dayReport, firstSeen, dataNow, STATUSES };
+  return { recordIssues, statusOf, setStatus, dayStats, dayReport, noiseStats, firstSeen, dataNow, STATUSES };
 }
 
 // Critical: starts within 30 minutes; High: within the hour; Normal: later.
