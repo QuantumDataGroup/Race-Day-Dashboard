@@ -104,6 +104,7 @@ const {
   renderOverviewPage, renderTicketsPage, collectIssues, ISSUE_LABELS,
 } = require('./raceView');
 const { createIssueTracker, priorityFor } = require('./issue-tracker');
+const { SITES: OFFICIAL_SITES, NO_SITE: OFFICIAL_NO_SITE, siteUrls } = require('./official-sites');
 const { createClickUp } = require('./clickup');
 const { createPush } = require('./push');
 const { createReports } = require('./reports');
@@ -809,7 +810,7 @@ async function fetchFeedRows(url) {
 // (master admins). Off, the job skips every run -- no requests to its source,
 // no alerts -- and what it found last stays as it was. Kept in jobs-off.json
 // in the data folder, so a restart keeps it off.
-const JOB_SWITCHES = new Set(['runners', 'jockeys', 'video', 'racecard-api', 'ras-times', 'missing-alerts', 'video-alerts', 'metro', 'metro-alerts', 'comment-facts', 'alerts', 'reports', 'changes', 'wrong-field-alerts', 'td-pending', 'change-alerts', 'not-ready-alerts']);
+const JOB_SWITCHES = new Set(['runners', 'jockeys', 'video', 'racecard-api', 'ras-times', 'missing-alerts', 'video-alerts', 'metro', 'metro-alerts', 'comment-facts', 'alerts', 'reports', 'changes', 'wrong-field-alerts', 'td-pending', 'change-alerts', 'not-ready-alerts', 'rescrape-alerts', 'near-jump', 'official-sites']);
 const JOB_OFF_RETRY_MS = 10 * 60 * 1000; // a timer job that's off looks again this often
 const JOBS_OFF_PATH = path.join(ACTIVITY_LOG_DIR, 'jobs-off.json');
 let jobsOff = {}; // key -> { by, at }
@@ -969,6 +970,18 @@ async function runHealthChecks() {
       wrongFieldAlertState.lastError ? `failed: ${wrongFieldAlertState.lastError}` : ''].filter(Boolean).join(' · '));
 
   // Not ready N min before the race to ClickUp (1 Dec 2026).
+  // Re-scrape needed + the near-jump Neds re-read (8 Dec 2026).
+  add('rescrape-alerts', 'Re-scrape alerts', rescrapeState.lastError ? 'warn' : 'ok',
+    `${rescrapeState.meetings} meeting${rescrapeState.meetings === 1 ? '' : 's'} · ${rescrapeState.sent} sent`,
+    [`ClickUp "Wrong field": a meeting whose source changed after it was scraped (scratching, runners / jockey / barrier / weight, time, abandoned, race missing), races not run yet, every 5 min; "all in" after the re-scrape`,
+      rescrapeState.lastRunAt ? `last ${fmtTime(rescrapeState.lastRunAt)}` : '',
+      rescrapeState.lastError ? `failed: ${rescrapeState.lastError}` : ''].filter(Boolean).join(' · '));
+  add('near-jump', 'Near-jump Neds re-read', nearJumpState.lastError ? 'warn' : 'ok',
+    nearJumpState.lastRunAt ? `${nearJumpState.today} races today` : 'Starting',
+    [`Neds race page read once more when a race is ${NEAR_JUMP_WINDOW_MS / 60000} min from the jump (jockey / barrier / weight / runners), every ${NEAR_JUMP_EVERY_MS / 60000} min, at most ${NEAR_JUMP_MAX} a run`,
+      nearJumpState.lastRunAt ? `last ${fmtTime(nearJumpState.lastRunAt)}, ${nearJumpState.racesRead} read` : '',
+      nearJumpState.lastError ? `failed: ${nearJumpState.lastError}` : ''].filter(Boolean).join(' · '));
+
   add('not-ready-alerts', 'Not-ready alerts', notReadyAlertState.lastError ? 'warn' : 'ok',
     clickup.enabled && WRONG_FIELD_CHANNEL_ID !== 'off' ? `${notReadyAlertState.open} open · ${notReadyAlertState.sent} sent` : 'Off',
     [`ClickUp "Wrong field": races starting in the next ${NOT_READY_ALERT_MIN} min that are still Not ready for the Trader (wrong field, race missing, scratching, runners, jockeys, TAB, time, results), every 2 min`,
@@ -1007,6 +1020,17 @@ async function runHealthChecks() {
 
   // Weekly report (Oct 2026).
   const rs = reports.status();
+  // Official sites (8 Dec 2026): reachability, list on the card's button.
+  {
+    const os = officialSummary();
+    add('official-sites', 'Official sites', 'ok',
+      officialState.lastRunAt ? `${os.ok} of ${os.on} reachable` : 'Not checked yet',
+      [`${os.total} official racing sites (one per country / code), each opened once an hour to see it can be reached`,
+        os.blocked ? `${os.blocked} blocked (left alone for 6 h)` : '', os.error ? `${os.error} not answering` : '',
+        os.total - os.on ? `${os.total - os.on} turned off` : '',
+        officialState.lastRunAt ? `last ${fmtTime(officialState.lastRunAt)}` : ''].filter(Boolean).join(' · '));
+  }
+
   add('reports', 'Reports to ClickUp', rs.lastError ? 'warn' : 'ok',
     rs.last ? `${rs.last.kind === 'weekly' ? 'Weekly' : 'Daily'} sent ${rs.last.at.slice(0, 10)}` : (rs.enabled ? 'None sent yet' : 'Not connected'),
     rs.lastError || `Weekly every Monday ${rs.sendHour}:00 Sri Lanka time${rs.dailyOn ? ' · daily every day' : ''} · ${rs.chat ? 'ClickUp Chat "Weekly data report" with the PDF link (no task)' : 'Chat channel off'}`);
@@ -1877,38 +1901,7 @@ async function runJockeyCheck() {
     let issues = 0;
     let barriers = 0;
     let weights = 0;
-    if (wanted.length) {
-      const raceDates = [...new Set(wanted.map((r) => r.rDate))];
-      // Overseas meetings are listed on Neds under the next (AUS) day.
-      const listDates = [...new Set(wanted.flatMap((r) => (r.rCountry === 'AUS' || r.rCountry === 'NZ' || r.rCountry === 'NZL'
-        ? [r.rDate]
-        : [r.rDate, new Date(Date.parse(`${r.rDate}T00:00:00Z`) + 86400000).toISOString().slice(0, 10)])))].sort();
-      const sourceMeetings = await fetchSourceMeetings('neds', listDates, listDates, inScope);
-      const jobs = matchSourceRaces(sourceMeetings, dbRaces, raceDates, stats).filter((j) => wantedIds.has(j.race._id));
-      await fetchNedsRaceRunners(jobs, { workers: 1, gapMs: 1000, stats });
-      for (const { race, nr, date } of jobs) {
-        if (!Array.isArray(nr.runners) || !nr.runners.length) continue;
-        let entry = runnersCheckEntry(race, date, nr.runners, 'neds-jockey');
-        // A race RAS checked keeps RAS' flags (see mergeRunnerChecks); the
-        // Neds ones are replaced by this fresher read.
-        const prev = runnersCheckState.races[race._id];
-        if (prev && /^ras/.test(prev.source || '')) {
-          // (Saved before items carried src: the jockey ones were Neds'.)
-          const rasItems = prev.items.filter((it) => (it.src ? it.src !== 'neds' : it.field !== 'jockey')).map((it) => ({ ...it, src: 'ras' }));
-          entry = { ...prev, items: unionRunnerItems(rasItems, entry.items), source: 'ras+neds' };
-        }
-        checked++;
-        issues += entry.items.length;
-        found += entry.items.filter((it) => it.field === 'jockey' && /^Jockey Missing/.test(it.text)).length;
-        barriers += entry.items.filter((it) => it.field === 'barrier').length;
-        weights += entry.items.filter((it) => it.field === 'weight' && it.big).length;
-        runnersCheckState.races[race._id] = entry;
-      }
-      if (checked) {
-        try { fs.writeFileSync(RUNNERS_CHECK_STATE_PATH, JSON.stringify(runnersCheckState), 'utf8'); } catch (err) { /* in-memory state still works */ }
-        for (const key of memoCache.keys()) if (raceDates.some((d) => key.startsWith(`docs|${d}|`)) || key.startsWith('race|')) memoCache.delete(key);
-      }
-    }
+    if (wanted.length) ({ checked, found, issues, barriers, weights } = await nedsReadRaces(wanted, wantedIds, dbRaces, inScope, stats));
     Object.assign(jockeyCheckState, {
       lastRunAt: new Date().toISOString(), durationMs: Date.now() - startedAt, error: null,
       racesWanted: wanted.length, racesChecked: checked, jockeysFound: found, issues, barriersMissing: barriers, weightIssues: weights,
@@ -1925,6 +1918,99 @@ async function runJockeyCheck() {
     scheduleJockeyCheck();
   }
 }
+
+// Reads the Neds race pages of `wanted` (one at a time, a second apart) and
+// puts the result on runnersCheckState -- shared by the jockey check and the
+// near-jump re-read. -> counts
+async function nedsReadRaces(wanted, wantedIds, dbRaces, inScope, stats) {
+  let checked = 0;
+  let found = 0;
+  let issues = 0;
+  let barriers = 0;
+  let weights = 0;
+  const raceDates = [...new Set(wanted.map((r) => r.rDate))];
+  // Overseas meetings are listed on Neds under the next (AUS) day.
+  const listDates = [...new Set(wanted.flatMap((r) => (r.rCountry === 'AUS' || r.rCountry === 'NZ' || r.rCountry === 'NZL'
+    ? [r.rDate]
+    : [r.rDate, new Date(Date.parse(`${r.rDate}T00:00:00Z`) + 86400000).toISOString().slice(0, 10)])))].sort();
+  const sourceMeetings = await fetchSourceMeetings('neds', listDates, listDates, inScope);
+  const jobs = matchSourceRaces(sourceMeetings, dbRaces, raceDates, stats).filter((j) => wantedIds.has(j.race._id));
+  await fetchNedsRaceRunners(jobs, { workers: 1, gapMs: 1000, stats });
+  for (const { race, nr, date } of jobs) {
+    if (!Array.isArray(nr.runners) || !nr.runners.length) continue;
+    let entry = runnersCheckEntry(race, date, nr.runners, 'neds-jockey');
+    // A race RAS checked keeps RAS' flags (see mergeRunnerChecks); the
+    // Neds ones are replaced by this fresher read.
+    const prev = runnersCheckState.races[race._id];
+    if (prev && /^ras/.test(prev.source || '')) {
+      // (Saved before items carried src: the jockey ones were Neds'.)
+      const rasItems = prev.items.filter((it) => (it.src ? it.src !== 'neds' : it.field !== 'jockey')).map((it) => ({ ...it, src: 'ras' }));
+      entry = { ...prev, items: unionRunnerItems(rasItems, entry.items), source: 'ras+neds' };
+    }
+    entry.checkedAt = new Date().toISOString();
+    checked++;
+    issues += entry.items.length;
+    found += entry.items.filter((it) => it.field === 'jockey' && /^Jockey Missing/.test(it.text)).length;
+    barriers += entry.items.filter((it) => it.field === 'barrier').length;
+    weights += entry.items.filter((it) => it.field === 'weight' && it.big).length;
+    runnersCheckState.races[race._id] = entry;
+  }
+  if (checked) {
+    try { fs.writeFileSync(RUNNERS_CHECK_STATE_PATH, JSON.stringify(runnersCheckState), 'utf8'); } catch (err) { /* in-memory state still works */ }
+    for (const key of memoCache.keys()) if (raceDates.some((d) => key.startsWith(`docs|${d}|`)) || key.startsWith('race|')) memoCache.delete(key);
+  }
+  return { checked, found, issues, barriers, weights };
+}
+
+// --- Near-jump Neds re-read (8 Dec 2026, per Dinesh: "90 min check ok") ---
+// The jockey check runs every 3 hours, so a late jockey / barrier / weight
+// change or a runner added close to the jump can be missed. Every
+// NEAR_JUMP_EVERY_MS this reads the Neds page once more for each race that
+// is now within NEAR_JUMP_WINDOW_MS of its start (not resulted, and not
+// re-read already) -- at most NEAR_JUMP_MAX a run, through the same Neds
+// politeness (a second apart, the 6 h pause). What it finds feeds the
+// runner mismatch flags and so the Re-scrape list below.
+const NEAR_JUMP_WINDOW_MS = 90 * 60 * 1000;
+const NEAR_JUMP_EVERY_MS = 10 * 60 * 1000;
+const NEAR_JUMP_MAX = 15;
+const nearJumpDone = new Map(); // raceId -> ms read
+const nearJumpState = { lastRunAt: null, lastError: null, racesRead: 0, today: 0, todayDate: null };
+async function runNearJumpCheck() {
+  if (!jobOn('near-jump') || jockeyCheckRunning || runnersCheckRunning) return;
+  if (Date.now() < (jockeyCheckState.nedsPausedUntil || 0)) return;
+  jockeyCheckRunning = true; // one Neds reader at a time
+  try {
+    const { countries, inScope } = runnersCheckScope();
+    const dbRaces = await loadRunnersCheckRaces(countries);
+    const now = Date.now();
+    for (const [id, t] of nearJumpDone) if (t < now - 6 * 60 * 60 * 1000) nearJumpDone.delete(id);
+    const wanted = dbRaces.filter((r) => {
+      const start = r.rScheduleTimeUTC ? Date.parse(r.rScheduleTimeUTC) : NaN;
+      return r.rDiscipline !== 'G' && !r.resultString && !nearJumpDone.has(r._id) && inScope(r.rCountry === 'NZL' ? 'NZ' : r.rCountry, r.rDiscipline)
+        && start > now && start <= now + NEAR_JUMP_WINDOW_MS;
+    }).sort((a, b) => Date.parse(a.rScheduleTimeUTC) - Date.parse(b.rScheduleTimeUTC)).slice(0, NEAR_JUMP_MAX);
+    let read = 0;
+    if (wanted.length) {
+      const stats = { meetings: 0, meetingsNotInDb: [], pageErrors: 0 };
+      ({ checked: read } = await nedsReadRaces(wanted, new Set(wanted.map((r) => r._id)), dbRaces, inScope, stats));
+      // Asked once even when Neds doesn't have the race (no retry loop).
+      wanted.forEach((r) => nearJumpDone.set(r._id, now));
+      if (read) dispatchWeightAlerts().catch((err) => console.warn(`[race-dashboard] WARNING: weight alerts failed: ${err.message}`));
+    }
+    const today = todayStr();
+    if (nearJumpState.todayDate !== today) Object.assign(nearJumpState, { todayDate: today, today: 0 });
+    Object.assign(nearJumpState, { lastRunAt: new Date().toISOString(), lastError: null, racesRead: read, today: nearJumpState.today + read });
+  } catch (err) {
+    Object.assign(nearJumpState, { lastRunAt: new Date().toISOString(), lastError: err.message });
+    console.warn(`[race-dashboard] WARNING: near-jump Neds re-read failed: ${err.message}`);
+  } finally {
+    jockeyCheckRunning = false;
+  }
+}
+setTimeout(() => {
+  runNearJumpCheck();
+  setInterval(runNearJumpCheck, NEAR_JUMP_EVERY_MS);
+}, 4 * 60 * 1000);
 
 // Every JOCKEY_CHECK_EVERY_MS from the last run (two minutes after start-up
 // when overdue, after the runners check's own first run).
@@ -4264,6 +4350,135 @@ app.post('/api/admin/jobs/:key', requireWork, (req, res) => {
   res.json({ ok: true, key, on });
 });
 
+// --- Official sites (8 Dec 2026, per Dinesh) -------------------------------
+// The official racing site per country and code (official-sites.js), listed
+// on System Health. Each enabled address is opened once every
+// OFFICIAL_EVERY_MS -- one plain GET, one at a time, OFFICIAL_GAP_MS apart --
+// to see it can be reached. A site that answers "blocked" (401 / 403 / 429,
+// or a bot-check page) is left alone for OFFICIAL_BLOCK_PAUSE_MS; we never
+// try to get past a bot check. The master admin can turn any address off
+// (and the whole job off with its switch). Reading race data from these
+// sites is added site by site.
+const OFFICIAL_STATE_PATH = path.join(ACTIVITY_LOG_DIR, 'official-sites-state.json');
+const OFFICIAL_EVERY_MS = 60 * 60 * 1000;
+const OFFICIAL_GAP_MS = 3 * 1000;
+const OFFICIAL_TIMEOUT_MS = 20 * 1000;
+const OFFICIAL_BLOCK_PAUSE_MS = 6 * 60 * 60 * 1000;
+const OFFICIAL_CHALLENGE_RE = /cf-chl|challenge-platform|just a moment\.\.\.|attention required|_incapsula_resource|are you a robot|request unsuccessful|access denied/i;
+let officialState = { byUrl: {}, off: {}, lastRunAt: null };
+try {
+  if (fs.existsSync(OFFICIAL_STATE_PATH)) officialState = { ...officialState, ...JSON.parse(fs.readFileSync(OFFICIAL_STATE_PATH, 'utf8')) };
+} catch (err) {
+  console.warn(`[race-dashboard] WARNING: could not read ${OFFICIAL_STATE_PATH}: ${err.message}`);
+}
+let officialRunning = false;
+function saveOfficialState() {
+  try { fs.writeFileSync(OFFICIAL_STATE_PATH, JSON.stringify(officialState), 'utf8'); } catch (err) { /* in memory still works */ }
+}
+async function checkOfficialSite(url) {
+  const startedAt = Date.now();
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), OFFICIAL_TIMEOUT_MS);
+  try {
+    const res = await fetch(url, { redirect: 'follow', signal: ctrl.signal, headers: { 'User-Agent': 'Mozilla/5.0 (compatible; RaceDayDashboard/1.0)', Accept: 'text/html,application/xhtml+xml,*/*;q=0.8' } });
+    const body = (await res.text()).slice(0, 300000);
+    const ms = Date.now() - startedAt;
+    const title = ((body.match(/<title[^>]*>([^<]{1,160})/i) || [])[1] || '').replace(/\s+/g, ' ').trim();
+    // A bot check is a short page; a normal page can mention "captcha" in a form.
+    const challenge = body.length < 40000 && OFFICIAL_CHALLENGE_RE.test(body);
+    if ([401, 403, 429].includes(res.status) || challenge) {
+      return { status: 'blocked', httpStatus: res.status, ms, title, error: challenge ? 'Bot check page' : `HTTP ${res.status}`, blockedUntil: Date.now() + OFFICIAL_BLOCK_PAUSE_MS };
+    }
+    if (!res.ok) return { status: 'error', httpStatus: res.status, ms, title, error: `HTTP ${res.status}` };
+    return { status: 'ok', httpStatus: res.status, ms, title, finalUrl: res.url !== url ? res.url : undefined };
+  } catch (err) {
+    const why = err.name === 'AbortError' ? `No answer in ${OFFICIAL_TIMEOUT_MS / 1000} s` : ((err.cause && (err.cause.code || err.cause.message)) || err.message);
+    return { status: 'error', ms: Date.now() - startedAt, error: why };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+async function runOfficialSitesCheck(only) {
+  if (officialRunning || !jobOn('official-sites')) return;
+  officialRunning = true;
+  try {
+    const urls = only ? [only] : siteUrls();
+    let first = true;
+    for (const url of urls) {
+      if (officialState.off[url]) continue;
+      const prev = officialState.byUrl[url];
+      if (!only && prev && prev.blockedUntil && prev.blockedUntil > Date.now()) continue;
+      if (!first) await new Promise((r) => setTimeout(r, OFFICIAL_GAP_MS));
+      first = false;
+      officialState.byUrl[url] = { ...(await checkOfficialSite(url)), at: new Date().toISOString() };
+    }
+    if (!only) officialState.lastRunAt = new Date().toISOString();
+    saveOfficialState();
+  } finally {
+    officialRunning = false;
+  }
+}
+setTimeout(() => {
+  runOfficialSitesCheck().catch((err) => console.warn(`[race-dashboard] WARNING: official sites check failed: ${err.message}`));
+  setInterval(() => runOfficialSitesCheck().catch((err) => console.warn(`[race-dashboard] WARNING: official sites check failed: ${err.message}`)), OFFICIAL_EVERY_MS);
+}, 3 * 60 * 1000);
+function officialSummary() {
+  const urls = siteUrls();
+  const on = urls.filter((u) => !officialState.off[u]);
+  const st = (u) => (officialState.byUrl[u] || {}).status;
+  return { total: urls.length, on: on.length, ok: on.filter((u) => st(u) === 'ok').length, blocked: on.filter((u) => st(u) === 'blocked').length, error: on.filter((u) => st(u) === 'error').length };
+}
+
+app.get('/api/admin/official-sites', requirePermission('health'), async (req, res) => {
+  try {
+    // How many of today's meetings each country + code has here.
+    const meetingsToday = {};
+    try {
+      const docs = await fetchRaceDocs(todayStr(), false);
+      const seen = new Set();
+      for (const d of docs) {
+        const k = `${d.rDiscipline}|${d.rCountry}`;
+        const mk = `${k}|${d.meetingId || d.rCourseDisplayName}`;
+        if (seen.has(mk)) continue;
+        seen.add(mk);
+        meetingsToday[k] = (meetingsToday[k] || 0) + 1;
+      }
+    } catch (err) { /* the list still shows */ }
+    const byUrl = {};
+    OFFICIAL_SITES.forEach((s) => { (byUrl[s.url] = byUrl[s.url] || []).push(`${s.countryName} ${s.discipline}`); });
+    res.json({
+      sites: OFFICIAL_SITES.map((s) => ({
+        ...s, check: officialState.byUrl[s.url] || null, off: Boolean(officialState.off[s.url]),
+        offBy: officialState.off[s.url] ? officialState.off[s.url].by : null,
+        meetingsToday: meetingsToday[`${s.discipline}|${s.country}`] || 0,
+        sharedWith: byUrl[s.url].filter((x) => x !== `${s.countryName} ${s.discipline}`),
+      })),
+      noSite: OFFICIAL_NO_SITE, summary: officialSummary(), lastRunAt: officialState.lastRunAt, running: officialRunning,
+      jobOn: jobOn('official-sites'), canSwitch: isMasterAdmin(req),
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// One address off / on (master admin, like the job switches). Turned on, it's checked straight away.
+app.post('/api/admin/official-sites/switch', requireWork, (req, res) => {
+  if (!isMasterAdmin(req)) return res.status(403).json({ error: 'Only the master admin can turn a site on or off' });
+  const url = String((req.body && req.body.url) || '');
+  if (!siteUrls().includes(url)) return res.status(404).json({ error: 'No such site' });
+  const on = Boolean(req.body && req.body.on);
+  if (on) {
+    delete officialState.off[url];
+    if (officialState.byUrl[url]) delete officialState.byUrl[url].blockedUntil;
+  } else {
+    officialState.off[url] = { by: req.session.username, at: new Date().toISOString() };
+  }
+  saveOfficialState();
+  logActivity(req, on ? 'site-on' : 'site-off', { detail: url });
+  if (on) runOfficialSitesCheck(url).catch(() => {});
+  res.json({ ok: true, url, on });
+});
+
 app.get('/api/admin/overview', requirePermission('activity'), (req, res) => {
   try {
     res.json({ me: findUser(req.session.username).username, canManage: isAdmin(req), users: adminUserList(), entries: readRecentActivity() });
@@ -5743,6 +5958,146 @@ async function dispatchNotReadyAlerts() {
 setInterval(() => {
   dispatchNotReadyAlerts().catch((err) => { notReadyAlertState.lastError = err.message; console.warn(`[race-dashboard] WARNING: not-ready alerts failed: ${err.message}`); });
 }, NOT_READY_ALERT_EVERY_MS);
+
+// --- Re-scrape needed (8 Dec 2026, per Dinesh, approved draft) -----------
+// Every meeting is scraped once in the morning and only scraped again when
+// someone asks, so a change on the official / source site after that stays
+// out of our data. The source checks already see such changes race by race
+// (scratchings feed, Neds jockey / barrier / weight / runners incl. the
+// near-jump re-read, RAS / Neds runners and times, the second source); this
+// gathers them per meeting -- races not run yet only -- for a "Re-scrape"
+// pill on the grid and one ClickUp message per meeting to the "Wrong field"
+// channel, sent again only when a new change shows up. Once the meeting is
+// re-scraped (its races' createdAt moves past the message) and nothing is
+// left, a short "all in" follows.
+const RESCRAPE_CODES = {
+  'missing-scratching': 'scratching', 'runner-mismatch': 'runners / jockey / barrier / weight', 'time-mismatch': 'time',
+  'source-abandoned': 'abandoned at source', 'missing-race': 'race missing',
+};
+const RESCRAPE_ALERT_EVERY_MS = 5 * 60 * 1000;
+const rescrapeState = { lastRunAt: null, lastError: null, meetings: 0, sent: 0, cleared: 0 };
+const rsTime = (ms) => new Date(ms).toLocaleTimeString('en-GB', { timeZone: process.env.DASHBOARD_TIMEZONE || 'Asia/Colombo', hour: '2-digit', minute: '2-digit' });
+const rescrapeItemKey = (c) => `rsi|${c.raceId}|${c.code}|${c.detail}`;
+async function buildRescrape(nowMs) {
+  const out = [];
+  const today = todayStr();
+  for (const dateStr of [today, shiftDateStr(today, 1)]) {
+    const docs = await fetchRaceDocs(dateStr, false);
+    const scraped = new Map(docs.map((d) => [String(d._id), parseIngestTimestamp(d.createdAt)]));
+    const schedule = buildSchedule(docs, dateStr);
+    const meetings = new Map();
+    for (const m of Object.values(schedule.byDiscipline).flatMap((x) => x.meetings)) {
+      const raceIds = Object.values(m.races).filter(Boolean).map((r) => String(r.id));
+      const times = raceIds.map((id) => scraped.get(id)).filter(Boolean).map((d) => d.getTime());
+      meetings.set(`${m.discipline}|${m.country}|${m.meeting}`, { raceIds, scrapedAt: times.length ? Math.max(...times) : null });
+    }
+    const byMeeting = new Map();
+    for (const i of collectIssues(schedule)) {
+      if (!RESCRAPE_CODES[i.code] || i.resulted || i.status === 'abandoned') continue;
+      const start = Date.parse(i.startUtc || '');
+      if (Number.isFinite(start) && start < nowMs - 2 * 60 * 1000) continue; // already off
+      if (issueTracker.statusOf(i.key).status === 'fixed') continue;
+      const mk = `${i.discipline}|${i.country}|${i.meeting}`;
+      if (!byMeeting.has(mk)) {
+        const info = meetings.get(mk) || { raceIds: [], scrapedAt: null };
+        byMeeting.set(mk, { key: `rs|${dateStr}|${mk}`, date: dateStr, meeting: i.meeting, country: i.country, discipline: i.discipline, raceIds: info.raceIds, scrapedAt: info.scrapedAt, changes: [] });
+      }
+      byMeeting.get(mk).changes.push({
+        raceId: i.raceId, rNo: i.rNo, time: i.time || '', start: Number.isFinite(start) ? start : null, code: i.code,
+        what: RESCRAPE_CODES[i.code], detail: i.detail, firstSeen: dateStr === today ? issueTracker.firstSeen(dateStr, i.key) : null,
+      });
+    }
+    for (const m of byMeeting.values()) {
+      m.changes.sort((a, b) => a.rNo - b.rNo);
+      const seen = m.changes.map((c) => Date.parse(c.firstSeen || '')).filter(Number.isFinite);
+      m.firstChangeAt = seen.length ? Math.min(...seen) : null;
+      out.push(m);
+    }
+  }
+  return out.sort((a, b) => (a.changes[0].start || 0) - (b.changes[0].start || 0));
+}
+function rescrapeMessage(m, nowMs, isNew) {
+  const name = `${m.meeting} (${m.country})`;
+  const lines = m.changes.map((c) => {
+    const togo = c.start != null && c.start - nowMs <= 3 * 60 * 60 * 1000 ? ` · ${Math.max(0, Math.round((c.start - nowMs) / 60000))} min to go` : '';
+    return `- R${c.rNo}${c.time ? ` (${c.time}${togo})` : ''}: **${c.what}** — ${c.detail}${isNew(c) ? ' **(new)**' : ''}`;
+  });
+  const first = m.changes[0];
+  const url = raceUrl({ discipline: m.discipline, country: m.country, meeting: m.meeting, date: m.date, rNo: first.rNo });
+  return [
+    `**[Race Day Dashboard] Re-scrape needed — ${name} · ${disciplineLabel(m.discipline)}**`,
+    `${m.scrapedAt ? `Scraped ${rsTime(m.scrapedAt)}` : 'Scrape time unknown'}, the source has changed since:`,
+    ...lines,
+    `[Open meeting](${PUBLIC_URL}${url})`,
+  ].join('\n');
+}
+async function dispatchRescrapeAlerts() {
+  if (!jobOn('rescrape-alerts')) return;
+  const nowMs = Date.now();
+  const list = await buildRescrape(nowMs);
+  rescrapeState.meetings = list.length;
+  if (clickup.enabled && WRONG_FIELD_CHANNEL_ID !== 'off') {
+    for (const m of list) {
+      const isNew = (c) => !alertsSent[rescrapeItemKey(c)];
+      if (!m.changes.some(isNew)) continue;
+      await clickup.postChat(rescrapeMessage(m, nowMs, isNew), WRONG_FIELD_CHANNEL_ID);
+      m.changes.forEach((c) => { alertsSent[rescrapeItemKey(c)] = nowMs; });
+      alertsSent[`rso|${m.key}`] = nowMs;
+      rescrapeState.sent++;
+    }
+    // A meeting messaged before with nothing left: "all in" once it's been
+    // re-scraped after the message (gone some other way -- ignored, races
+    // off -- it just drops quietly).
+    const open = new Set(list.map((m) => m.key));
+    const scrapedNow = new Map();
+    for (const [k, sentAt] of Object.entries(alertsSent)) {
+      if (!k.startsWith('rso|')) continue;
+      const mk = k.slice(4);
+      if (open.has(mk)) continue;
+      delete alertsSent[k];
+      const [, dateStr, disc, country, ...rest] = mk.split('|');
+      const meeting = rest.join('|');
+      if (!scrapedNow.has(dateStr)) {
+        const docs = await fetchRaceDocs(dateStr, false);
+        scrapedNow.set(dateStr, docs);
+      }
+      const docs = scrapedNow.get(dateStr).filter((d) => d.rDiscipline === disc && d.rCountry === country && d.rCourseDisplayName === meeting);
+      const times = docs.map((d) => parseIngestTimestamp(d.createdAt)).filter(Boolean).map((d) => d.getTime());
+      const last = times.length ? Math.max(...times) : 0;
+      if (last > sentAt) {
+        await clickup.postChat(`**[Race Day Dashboard] Re-scraped — ${meeting} (${country})** at ${rsTime(last)}: the source changes are in our data now ✓`, WRONG_FIELD_CHANNEL_ID);
+        rescrapeState.cleared++;
+      }
+    }
+    saveAlertsSent(nowMs);
+  }
+  Object.assign(rescrapeState, { lastRunAt: new Date().toISOString(), lastError: null });
+}
+setInterval(() => {
+  dispatchRescrapeAlerts().catch((err) => { rescrapeState.lastError = err.message; console.warn(`[race-dashboard] WARNING: re-scrape alerts failed: ${err.message}`); });
+}, RESCRAPE_ALERT_EVERY_MS);
+
+// For the grid's Re-scrape pills (every login).
+app.get('/api/rescrape', async (req, res) => {
+  try {
+    const nowMs = Date.now();
+    const list = await buildRescrape(nowMs);
+    res.json({ meetings: list.map((m) => ({ ...m, scrapedAt: m.scrapedAt ? new Date(m.scrapedAt).toISOString() : null, firstChangeAt: m.firstChangeAt ? new Date(m.firstChangeAt).toISOString() : null })) });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Admin preview of the ClickUp messages; sends nothing.
+app.get('/api/rescrape/preview', requireAdmin, async (req, res) => {
+  try {
+    const nowMs = Date.now();
+    const list = await buildRescrape(nowMs);
+    res.type('text/plain; charset=utf-8').send(list.map((m) => rescrapeMessage(m, nowMs, (c) => !alertsSent[rescrapeItemKey(c)])).join('\n\n') || 'No meeting needs a re-scrape right now.');
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
 
 // TD pending issues (1 Dec 2026, per Dinesh: "Enda oru prachchana thodarndu
 // warudo adella podunga, edawadu oru issue thodarndu 1 week-ku mela varudo
