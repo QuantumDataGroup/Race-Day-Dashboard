@@ -49,6 +49,17 @@
 
     <div class="sh-grid" id="grid"></div>
 
+    <section class="os-panel" id="osPanel" hidden>
+      <div class="os-head">
+        <h2><i class="fa-solid fa-globe"></i> Official sites</h2>
+        <div class="os-filters" id="osFilters"></div>
+        <button type="button" class="adm-btn" id="osClose"><i class="fa-solid fa-xmark"></i> Close</button>
+      </div>
+      <p class="os-note" id="osNote"></p>
+      <div class="os-table-wrap"><table class="os-table"><thead><tr><th>Code</th><th>Country</th><th>Site</th><th>Status</th><th>Checked</th><th title="Meetings in our data today for this country and code">Our meetings today</th><th></th></tr></thead><tbody id="osBody"></tbody></table></div>
+      <p class="os-note" id="osNoSite"></p>
+    </section>
+
     <div class="sh-foot">
       <span>Page updated <b id="pageUpdated">-</b></span>
       <span>Checks run at <b id="checkedAt">-</b></span>
@@ -100,6 +111,8 @@
           '<span class="sh-top-right">' + sw + '<span class="sh-pill sh-' + c.status + '"><i></i>' + LABEL[c.status] + '</span></span></div>' +
           '<div class="sh-main">' + localTimes(c.main) + '</div><div class="sh-sub">' + localTimes(c.sub) + '</div>' +
           // Weekly report (Oct 2026): preview the PDF, or send last week's to ClickUp now.
+          // Official sites (8 Dec 2026): opens the list under the cards.
+          (c.key === 'official-sites' ? '<div class="sh-actions"><button type="button" class="adm-btn primary" data-os-open="1"><i class="fa-solid fa-list"></i> Show sites</button></div>' : '') +
           (c.key === 'reports' ? '<div class="sh-actions"><a class="adm-btn" href="/api/reports/preview?kind=weekly" target="_blank" rel="noopener"><i class="fa-regular fa-file-pdf"></i> Preview PDF</a> ' +
             '<button type="button" class="adm-btn primary" data-send-report="weekly"><i class="fa-solid fa-paper-plane"></i> Send to ClickUp now</button><span class="sh-sub" id="reportMsg">' + esc(reportMsg || '') + '</span></div>' : '') +
           '</article>';
@@ -149,6 +162,7 @@
           .catch(function (err) { alert('Not changed: ' + err.message); sw.disabled = false; });
         return;
       }
+      if (e.target.closest('[data-os-open]')) { openSites(); return; }
       var btn = e.target.closest('[data-send-report]');
       if (!btn) return;
       btn.disabled = true;
@@ -160,6 +174,73 @@
         .catch(function (err) { reportMsg = 'Not sent: ' + err.message; })
         .then(function () { var m = document.getElementById('reportMsg'); if (m) m.textContent = reportMsg; btn.disabled = false; });
     });
+    // --- Official sites list (8 Dec 2026, per Dinesh) ---
+    var CODE_NAME = { T: 'Thoroughbred', H: 'Harness', G: 'Greyhound' };
+    var OS_LABEL = { ok: 'OK', blocked: 'Blocked', error: 'No answer', off: 'Off', none: 'Not checked' };
+    var OS_CLASS = { ok: 'ok', blocked: 'bad', error: 'warn', off: 'off', none: 'off' };
+    var osData = null;
+    var osCode = '';
+    function osStatus(s) { return s.off ? 'off' : (s.check ? s.check.status : 'none'); }
+    function renderSites() {
+      if (!osData) return;
+      var sum = osData.summary;
+      document.getElementById('osFilters').innerHTML = ['', 'T', 'H', 'G'].map(function (c) {
+        var n = osData.sites.filter(function (s) { return !c || s.discipline === c; }).length;
+        return '<button type="button" class="os-filter' + (osCode === c ? ' active' : '') + '" data-os-code="' + c + '">' + (c ? CODE_NAME[c] : 'All') + ' (' + n + ')</button>';
+      }).join('');
+      document.getElementById('osNote').innerHTML = esc(sum.ok + ' of ' + sum.on + ' sites reachable' + (sum.blocked ? ' · ' + sum.blocked + ' blocked' : '') + (sum.error ? ' · ' + sum.error + ' not answering' : '') + (sum.total - sum.on ? ' · ' + (sum.total - sum.on) + ' off' : '')) +
+        (osData.lastRunAt ? ' · last full check ' + localTimes(osData.lastRunAt) : ' · not checked yet') + (osData.jobOn ? '' : ' · <b>the job is off</b>') +
+        '<br>Each site is opened once an hour (one request, a few seconds apart). A blocked site is left alone for 6 hours; turn a site off to stop checking it. Reading race data from each site is added site by site.';
+      document.getElementById('osBody').innerHTML = osData.sites.filter(function (s) { return !osCode || s.discipline === osCode; }).map(function (s) {
+        var st = osStatus(s);
+        var ck = s.check || {};
+        var detail = st === 'ok' ? (ck.ms != null ? Math.round(ck.ms / 100) / 10 + ' s' : '') : (ck.error || '');
+        var sw = osData.canSwitch
+          ? '<button type="button" class="sh-switch' + (s.off ? ' is-off' : '') + '" data-os-url="' + esc(s.url) + '" data-on="' + (s.off ? '1' : '0') + '" data-name="' + esc(s.name) + '"><i class="fa-solid fa-power-off"></i> ' + (s.off ? 'Turn on' : 'Turn off') + '</button>'
+          : '';
+        return '<tr><td>' + CODE_NAME[s.discipline] + '</td><td>' + esc(s.countryName) + '</td>' +
+          '<td><a href="' + esc(s.url) + '" target="_blank" rel="noopener noreferrer">' + esc(s.name) + ' <i class="fa-solid fa-arrow-up-right-from-square"></i></a>' +
+          (s.dataCheck ? '<div class="os-sub">Data used: ' + esc(s.dataCheck) + '</div>' : '') +
+          (s.note ? '<div class="os-sub">' + esc(s.note) + '</div>' : '') +
+          (s.sharedWith && s.sharedWith.length ? '<div class="os-sub">Same site for ' + esc(s.sharedWith.join(', ')) + '</div>' : '') + '</td>' +
+          '<td><span class="sh-pill sh-' + OS_CLASS[st] + '"><i></i>' + OS_LABEL[st] + '</span>' + (detail ? '<div class="os-sub">' + esc(detail) + '</div>' : '') +
+          (s.off && s.offBy ? '<div class="os-sub">off by ' + esc(s.offBy) + '</div>' : '') + '</td>' +
+          '<td>' + (ck.at ? localTimes(ck.at) : '-') + '</td><td>' + (s.meetingsToday || '-') + '</td><td>' + sw + '</td></tr>';
+      }).join('');
+      var ns = osData.noSite || {};
+      document.getElementById('osNoSite').textContent = 'No site in the list yet: ' + Object.keys(ns).map(function (c) { return CODE_NAME[c] + ' – ' + ns[c].join(', '); }).join(' · ');
+    }
+    function loadSites() {
+      return fetch('/api/admin/official-sites')
+        .then(function (res) { return res.json().then(function (j) { if (!res.ok) throw new Error(j.error || 'Failed'); return j; }); })
+        .then(function (j) { osData = j; renderSites(); })
+        .catch(function (err) { document.getElementById('osNote').textContent = 'Could not load the sites: ' + err.message; });
+    }
+    function openSites() {
+      var p = document.getElementById('osPanel');
+      p.hidden = false;
+      loadSites().then(function () { p.scrollIntoView({ behavior: 'smooth', block: 'start' }); });
+    }
+    document.getElementById('osClose').addEventListener('click', function () { document.getElementById('osPanel').hidden = true; });
+    document.getElementById('osFilters').addEventListener('click', function (e) {
+      var b = e.target.closest('[data-os-code]');
+      if (!b) return;
+      osCode = b.getAttribute('data-os-code');
+      renderSites();
+    });
+    document.getElementById('osBody').addEventListener('click', function (e) {
+      var sw = e.target.closest('[data-os-url]');
+      if (!sw) return;
+      var on = sw.getAttribute('data-on') === '1';
+      if (!confirm((on ? 'Turn ON checking: ' : 'Turn OFF checking: ') + sw.getAttribute('data-name') + '?' + (on ? '' : '\n\nThe dashboard stops opening this site until you turn it on again.'))) return;
+      sw.disabled = true;
+      fetch('/api/admin/official-sites/switch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: sw.getAttribute('data-os-url'), on: on }) })
+        .then(function (res) { return res.json().then(function (j) { if (!res.ok) throw new Error(j.error || 'Failed'); return j; }); })
+        .then(function () { return loadSites(); })
+        .then(function () { if (on) setTimeout(loadSites, 25000); })
+        .catch(function (err) { alert('Not changed: ' + err.message); sw.disabled = false; });
+    });
+
     setInterval(function () {
       if (busy) return;
       left -= 1;

@@ -1199,7 +1199,8 @@
           '<span class="trader-pill trader-minor">' + c.minor + ' minor issue' + (c.minor === 1 ? '' : 's') + '</span>' +
           '<span class="trader-pill trader-notready">' + c.notready + ' not ready</span>' +
           '<label class="trader-sum-toggle"><input type="checkbox" class="trader-only-toggle"' + (_traderNotReadyOnly ? ' checked' : '') +
-          ' onchange="setTraderNotReadyOnly(this.checked)"> Not ready only</label>';
+          ' onchange="setTraderNotReadyOnly(this.checked)"> Not ready only</label>' +
+          (typeof rescrapeChipHtml === 'function' ? rescrapeChipHtml(sec) : '');
         box.removeAttribute('hidden');
       });
     }
@@ -1207,6 +1208,62 @@
     function updateAllTrader() {
       document.querySelectorAll('tr.meeting-row').forEach(updateTraderRow);
       renderTraderSummaries();
+    }
+
+    // --- Re-scrape needed (8 Dec 2026, per Dinesh, approved draft) --------
+    // A meeting whose source changed after it was scraped (server.js
+    // buildRescrape) gets a "Re-scrape" pill by its name, with the list of
+    // changes; the summary bar counts them, with a "Re-scrape only" filter.
+    var _rescrape = [];
+    var _rescrapeOnly = false;
+    function rsTimeClient(iso) {
+      var d = new Date(iso || '');
+      return isNaN(d.getTime()) ? '' : d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+    }
+    function applyRescrape() {
+      document.querySelectorAll('.rs-detail').forEach(function (el) { el.remove(); });
+      document.querySelectorAll('tr.meeting-row[data-rescrape]').forEach(function (row) { row.removeAttribute('data-rescrape'); });
+      _rescrape.forEach(function (m) {
+        var cell = null;
+        for (var i = 0; i < m.raceIds.length && !cell; i++) cell = document.querySelector('td[data-race-id="' + m.raceIds[i] + '"]');
+        var row = cell && cell.closest('tr.meeting-row');
+        if (!row) return;
+        var nameCell = row.querySelector('td');
+        if (!nameCell) return;
+        row.setAttribute('data-rescrape', String(m.changes.length));
+        var el = document.createElement('details');
+        el.className = 'rs-detail';
+        el.innerHTML = '<summary class="rs-pill" title="The source changed after this meeting was scraped -- click for the list"><i class="fa-solid fa-rotate"></i> Re-scrape &middot; ' +
+          m.changes.length + ' change' + (m.changes.length === 1 ? '' : 's') + '</summary>' +
+          '<div class="rs-menu"><div class="rs-sub">' + (m.scrapedAt ? 'Scraped ' + rsTimeClient(m.scrapedAt) : 'Scrape time unknown') +
+          (m.firstChangeAt ? ' &middot; first change seen ' + rsTimeClient(m.firstChangeAt) : '') + '</div>' +
+          m.changes.map(function (c) {
+            return '<div class="rs-item"><strong>R' + c.rNo + '</strong>' + (c.time ? ' <span class="rs-sub">' + escapeHtmlClient(c.time) + '</span>' : '') +
+              ' &middot; ' + escapeHtmlClient(c.what) + ': ' + escapeHtmlClient(c.detail) + '</div>';
+          }).join('') +
+          '<div class="rs-sub rs-foot">Races already run don\'t count. The pill goes once the meeting is re-scraped and the changes are in.</div></div>';
+        nameCell.appendChild(el);
+      });
+      renderTraderSummaries();
+      if (_rescrapeOnly) applyFilters();
+    }
+    function loadRescrape() {
+      return fetch('/api/rescrape')
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (j) { if (!j) return; _rescrape = j.meetings || []; applyRescrape(); })
+        .catch(function () { /* next poll */ });
+    }
+    function setRescrapeOnly(on) {
+      _rescrapeOnly = Boolean(on);
+      document.querySelectorAll('.rescrape-only-toggle').forEach(function (b) { b.checked = _rescrapeOnly; });
+      applyFilters();
+    }
+    function rescrapeChipHtml(sec) {
+      var n = sec.querySelectorAll('tr.meeting-row[data-rescrape]').length;
+      if (!n && !_rescrapeOnly) return '';
+      return '<span class="rs-chip"><i class="fa-solid fa-rotate"></i> ' + n + ' meeting' + (n === 1 ? '' : 's') + ' need a re-scrape</span>' +
+        '<label class="trader-sum-toggle"><input type="checkbox" class="rescrape-only-toggle"' + (_rescrapeOnly ? ' checked' : '') +
+        ' onchange="setRescrapeOnly(this.checked)"> Re-scrape only</label>';
     }
 
     function setTraderNotReadyOnly(on) {
@@ -3901,7 +3958,8 @@
         // Dinesh specifically asked for this after "middle'la search aagudu".
         var searchMatch = !search || (row.getAttribute('data-meeting') || '').indexOf(search) === 0;
         var traderMatch = !_traderNotReadyOnly || row.getAttribute('data-trader') === 'notready';
-        row.classList.toggle('row-hidden', !(countryMatch && tabMatch && issueMatch && statusMatch && searchMatch && traderMatch));
+        var rescrapeMatch = !_rescrapeOnly || row.hasAttribute('data-rescrape');
+        row.classList.toggle('row-hidden', !(countryMatch && tabMatch && issueMatch && statusMatch && searchMatch && traderMatch && rescrapeMatch));
       });
 
       // A country-header-row is visible only if at least one meeting-row
@@ -4358,6 +4416,8 @@
       applyFilters();
       loadIssueComments();
       setInterval(loadIssueComments, 60 * 1000);
+      loadRescrape();
+      setInterval(loadRescrape, 2 * 60 * 1000);
       scheduleAutoRefresh();
       startUpcomingTicker();
 
