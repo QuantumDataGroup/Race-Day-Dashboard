@@ -667,6 +667,21 @@ popup keeps the grid's copy and shows each as a line (`integrityLinesHtml`). The
   `GET/POST /api/issue-comments` (post: work logins), saved in `issue-comments.json` in the data
   folder, kept 7 days. Changes nothing about the issue or its alerts. Delete:
   `POST /api/issue-comments/delete` (your own comments; admins any).
+- **Re-scrape needed** (8 Dec 2026): meetings are scraped once in the morning and only again on
+  request, so `buildRescrape` gathers the source-change issues (scratching, runner mismatch incl.
+  Neds jockey / barrier / weight, time mismatch, abandoned at source, race missing) per meeting,
+  races not run yet. Grid: "Re-scrape" pill by the meeting name (`applyRescrape`, `/api/rescrape`)
+  and a summary chip with a "Re-scrape only" filter. ClickUp "Wrong field" channel: one message per
+  meeting, again only for a new change (`rsi|` keys), then "Re-scraped … ✓" once the races'
+  `createdAt` moves past the message (`rso|` keys). Preview: `GET /api/rescrape/preview` (admin).
+- **Near-jump Neds re-read** (`runNearJumpCheck`, every 10 min): each race within 90 min of the
+  jump gets its Neds page read once more (max 15 a run, same Neds gap / 6 h pause, shares
+  `nedsReadRaces` with the 3-hourly jockey check).
+- **Official sites** (`official-sites.js`, System Health card → "Show sites"): Dinesh's list of
+  official racing sites per country and code. Each address is opened once an hour (one GET, 3 s
+  apart); 401/403/429 or a bot-check page = Blocked, left alone 6 h (never try to get past a bot
+  check). The master admin turns a site off / on (`official-sites-state.json`). Reading race data
+  from each site is still to be added site by site.
 
 ### Metropolitan meetings (Racing Australia, 6 Nov 2026)
 A "METROPOLITAN" label under the meeting name on the grid and in the race popup
