@@ -1476,6 +1476,8 @@ html.is-app .install-app-btn { display: none; }
 .ic-c { border-left: 2px solid var(--adm-info); padding: 2px 0 2px 10px; color: var(--fg); overflow-wrap: anywhere; }
 .ic-meta { font-size: 12px; color: var(--muted); margin-bottom: 2px; }
 .ic-more { font-size: 12px; color: var(--muted); }
+.ic-del { border: 0; background: transparent; color: var(--muted); cursor: pointer; padding: 0 4px; font-size: 12px; margin-left: 4px; }
+.ic-del:hover { color: var(--adm-warn); }
 .ic-due { display: inline-flex; align-items: center; gap: 4px; margin-left: 4px; padding: 1px 7px; border-radius: 4px; font-size: 11px; font-weight: 600; color: var(--adm-dl); background: var(--adm-dl-bg); }
 .ic-due-now { color: var(--adm-warn); background: var(--adm-warn-bg); }
 .ic-form { margin: 8px 0 0 20px; display: flex; flex-direction: column; gap: 6px; }

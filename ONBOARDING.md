@@ -665,7 +665,8 @@ popup keeps the grid's copy and shows each as a line (`integrityLinesHtml`). The
   there, check again soon"), with an optional "check again in" 10/15/30 min. Race popup
   (`#icBlock`, above the ClickUp ticket bar) and a comment icon next to the grid cell's warning.
   `GET/POST /api/issue-comments` (post: work logins), saved in `issue-comments.json` in the data
-  folder, kept 7 days. Changes nothing about the issue or its alerts.
+  folder, kept 7 days. Changes nothing about the issue or its alerts. Delete:
+  `POST /api/issue-comments/delete` (your own comments; admins any).
 
 ### Metropolitan meetings (Racing Australia, 6 Nov 2026)
 A "METROPOLITAN" label under the meeting name on the grid and in the race popup

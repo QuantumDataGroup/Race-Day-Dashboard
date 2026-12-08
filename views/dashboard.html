@@ -1757,6 +1757,8 @@
     var _issueComments = {};   // "raceId|code" -> { raceId, code, count, comments: [{ by, at, text, recheckAt }] }
     var _icByRace = {};        // raceId -> latest comment
     var _canComment = false;
+    var _icMe = '';
+    var _icAdmin = false;
     var _icRace = null;
     var IC_QUICK = [
       ['Same on official site', 'Checked the official site: same there, not updated yet'],
@@ -1780,12 +1782,41 @@
       return ' <span class="ic-due' + (now ? ' ic-due-now' : '') + '"><i class="fa-regular fa-clock"></i> ' +
         (now ? 'check again now (due ' + icTime(c.recheckAt) + ')' : 'check again at ' + icTime(c.recheckAt)) + '</span>';
     }
-    // Only the latest comment carries its "check again" time.
+    // Only the latest comment carries its "check again" time. Your own
+    // comments (any, for an admin) get a delete button (8 Dec 2026).
     function icThreadHtml(list) {
       return list.map(function (c, idx) {
+        var canDelete = _canComment && (_icAdmin || (c.by && c.by === _icMe));
         return '<div class="ic-c"><div class="ic-meta">' + escapeHtmlClient(c.by || '?') + ' &middot; ' + icTime(c.at) + ' &middot; ' + icAgo(c.at) +
-          (idx === list.length - 1 ? icDueHtml(c) : '') + '</div>' + escapeHtmlClient(c.text) + '</div>';
+          (idx === list.length - 1 ? icDueHtml(c) : '') +
+          (canDelete ? ' <button type="button" class="ic-del" title="Delete this comment" aria-label="Delete this comment" data-ic-at="' + escapeHtmlClient(c.at) + '" onclick="deleteIssueComment(this)"><i class="fa-regular fa-trash-can"></i></button>' : '') +
+          '</div>' + escapeHtmlClient(c.text) + '</div>';
       }).join('');
+    }
+    function deleteIssueComment(btn) {
+      var row = btn.closest('.ic-row');
+      var race = _icRace;
+      if (!row || !race) return;
+      var key = race.id + '|' + row.getAttribute('data-ic-code');
+      if (!window.confirm('Delete this comment? It can\'t be undone.')) return;
+      btn.disabled = true;
+      fetch('/api/issue-comments/delete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ key: key, at: btn.getAttribute('data-ic-at') }),
+      })
+        .then(function (res) { if (!res.ok) return throwWithServerError(res); return res.json(); })
+        .then(function (j) {
+          if (j.count) _issueComments[j.key] = { raceId: j.raceId, code: j.code, count: j.count, comments: j.comments };
+          else delete _issueComments[j.key];
+          icRebuildIndex();
+          applyCommentMarkFor(document.querySelector('td.cell.time[data-race-id="' + race.id + '"]'));
+          if (_icRace && _icRace.id === race.id) renderIssueComments(race);
+        })
+        .catch(function (e) {
+          btn.disabled = false;
+          window.alert('Could not delete: ' + e.message);
+        });
     }
     function icRebuildIndex() {
       _icByRace = {};
@@ -1821,6 +1852,8 @@
           if (!j) return;
           _issueComments = j.comments || {};
           _canComment = Boolean(j.canComment);
+          _icMe = j.me || '';
+          _icAdmin = Boolean(j.admin);
           icRebuildIndex();
           applyCommentMarks();
           // Refresh an open popup's comments, unless someone is typing one.
