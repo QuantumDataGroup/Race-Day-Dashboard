@@ -4364,7 +4364,7 @@ const OFFICIAL_EVERY_MS = 60 * 60 * 1000;
 const OFFICIAL_GAP_MS = 3 * 1000;
 const OFFICIAL_TIMEOUT_MS = 20 * 1000;
 const OFFICIAL_BLOCK_PAUSE_MS = 6 * 60 * 60 * 1000;
-const OFFICIAL_CHALLENGE_RE = /cf-chl|challenge-platform|just a moment\.\.\.|attention required|_incapsula_resource|are you a robot|request unsuccessful|access denied/i;
+const OFFICIAL_CHALLENGE_RE = /cf-chl|challenge-platform|just a moment\.\.\.|attention required|_incapsula_resource|are you a robot|verify you are human|<title>\s*verifying|request unsuccessful|access denied/i;
 let officialState = { byUrl: {}, off: {}, lastRunAt: null };
 try {
   if (fs.existsSync(OFFICIAL_STATE_PATH)) officialState = { ...officialState, ...JSON.parse(fs.readFileSync(OFFICIAL_STATE_PATH, 'utf8')) };
