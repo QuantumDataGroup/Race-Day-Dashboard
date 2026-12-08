@@ -1058,6 +1058,7 @@
         if (issues.length) icon.setAttribute('title', issues.map(function (i) { return i.label; }).join(', '));
         else icon.remove();
       }
+      applyCommentMarkFor(cell);
 
       var raceCells = Array.prototype.slice.call(row.querySelectorAll('td.cell.time.clickable[data-race-id]'));
       var meetingIssueRows = raceCells.map(function (c) {
@@ -1730,6 +1731,7 @@
         runnerCheckLine +
         timeMismatchLine +
         integrityLine +
+        '<div class="ic-block" id="icBlock" hidden></div>' +
         '<div class="tk-raise" id="tkRaise" hidden></div>' +
         popupTabsHtml +
         '<div id="raceFieldView" class="popup-tab-panel">' +
@@ -1742,6 +1744,162 @@
         '<div id="raceCardView" class="popup-tab-panel" hidden></div>' +
         '<div id="dataDumpView" class="popup-tab-panel" hidden></div>';
       renderTicketBar(race);
+      renderIssueComments(race);
+      loadIssueComments();
+    }
+
+    // --- Issue comments (8 Dec 2026, per Dinesh, approved draft) ----------
+    // "I checked the official site, it's the same there, check again in a
+    // bit": a short note per race issue, so the next person sees someone has
+    // already looked. Shown in the race popup under each issue, and as a
+    // comment icon (latest note in its tooltip) next to the grid cell's
+    // warning. It changes nothing about the issue or its alerts.
+    var _issueComments = {};   // "raceId|code" -> { raceId, code, count, comments: [{ by, at, text, recheckAt }] }
+    var _icByRace = {};        // raceId -> latest comment
+    var _canComment = false;
+    var _icRace = null;
+    var IC_QUICK = [
+      ['Same on official site', 'Checked the official site: same there, not updated yet'],
+      ['Still the same', 'Checked again: still the same'],
+      ['Told the data team', 'Told the data team'],
+    ];
+    function icTime(iso) {
+      var d = new Date(iso);
+      return isNaN(d.getTime()) ? '' : d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+    }
+    function icAgo(iso) {
+      var m = Math.round((Date.now() - Date.parse(iso)) / 60000);
+      if (!isFinite(m)) return '';
+      if (m < 1) return 'just now';
+      if (m < 60) return m + ' min ago';
+      return Math.floor(m / 60) + ' h ' + (m % 60) + ' min ago';
+    }
+    function icDueHtml(c) {
+      if (!c || !c.recheckAt) return '';
+      var now = Date.parse(c.recheckAt) <= Date.now();
+      return ' <span class="ic-due' + (now ? ' ic-due-now' : '') + '"><i class="fa-regular fa-clock"></i> ' +
+        (now ? 'check again now (due ' + icTime(c.recheckAt) + ')' : 'check again at ' + icTime(c.recheckAt)) + '</span>';
+    }
+    // Only the latest comment carries its "check again" time.
+    function icThreadHtml(list) {
+      return list.map(function (c, idx) {
+        return '<div class="ic-c"><div class="ic-meta">' + escapeHtmlClient(c.by || '?') + ' &middot; ' + icTime(c.at) + ' &middot; ' + icAgo(c.at) +
+          (idx === list.length - 1 ? icDueHtml(c) : '') + '</div>' + escapeHtmlClient(c.text) + '</div>';
+      }).join('');
+    }
+    function icRebuildIndex() {
+      _icByRace = {};
+      Object.keys(_issueComments).forEach(function (k) {
+        var e = _issueComments[k];
+        var last = e && e.comments && e.comments[e.comments.length - 1];
+        if (!last) return;
+        var cur = _icByRace[e.raceId];
+        if (!cur || Date.parse(last.at) > Date.parse(cur.at)) _icByRace[e.raceId] = last;
+      });
+    }
+    // The grid cell's comment icon, only while the cell still shows an issue.
+    function applyCommentMarkFor(cell) {
+      if (!cell) return;
+      var last = (_icByRace || {})[cell.getAttribute('data-race-id')];
+      var warn = cell.querySelector('.cell-issue-icon');
+      var mark = cell.querySelector('.cell-comment-icon');
+      if (!last || !warn) { if (mark) mark.remove(); return; }
+      if (!mark) {
+        mark = document.createElement('i');
+        mark.className = 'fa-regular fa-comment cell-comment-icon';
+        warn.parentNode.insertBefore(mark, warn.nextSibling);
+      }
+      mark.setAttribute('title', (last.by || '?') + ', ' + icTime(last.at) + ': ' + last.text + (last.recheckAt ? ' · check again at ' + icTime(last.recheckAt) : ''));
+    }
+    function applyCommentMarks() {
+      Array.prototype.forEach.call(document.querySelectorAll('td.cell.time[data-race-id]'), applyCommentMarkFor);
+    }
+    function loadIssueComments() {
+      return fetch('/api/issue-comments')
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (j) {
+          if (!j) return;
+          _issueComments = j.comments || {};
+          _canComment = Boolean(j.canComment);
+          icRebuildIndex();
+          applyCommentMarks();
+          // Refresh an open popup's comments, unless someone is typing one.
+          if (_icRace && _icRace.id === _currentRaceId && !document.querySelector('#icBlock .ic-form')) renderIssueComments(_icRace);
+        })
+        .catch(function () { /* next poll */ });
+    }
+    function renderIssueComments(race) {
+      var box = document.getElementById('icBlock');
+      if (!box) return;
+      _icRace = race;
+      var issues = raceIssuesForTickets(race).filter(function (i) {
+        var e = _issueComments[race.id + '|' + i.code];
+        return _canComment || (e && e.comments && e.comments.length);
+      });
+      if (!issues.length) { box.hidden = true; box.innerHTML = ''; return; }
+      box.innerHTML = '<div class="ic-head"><i class="fa-regular fa-comment"></i> Checked an issue? Leave a note for the next person</div>' + issues.map(function (i) {
+        var e = _issueComments[race.id + '|' + i.code];
+        var list = (e && e.comments) || [];
+        var count = (e && e.count) || list.length;
+        return '<div class="ic-row" data-ic-code="' + escapeHtmlClient(i.code) + '">' +
+          '<div class="ic-line"><i class="fa-solid fa-triangle-exclamation"></i><span class="ic-text">' + escapeHtmlClient(i.texts.join('; ')) + '</span>' +
+          (_canComment ? '<button type="button" class="adm-btn ic-btn" onclick="openIssueCommentForm(this)"><i class="fa-regular fa-comment"></i> Comment' + (count ? ' (' + count + ')' : '') + '</button>' : '') +
+          '</div>' +
+          (list.length ? '<div class="ic-thread">' + (count > list.length ? '<div class="ic-more">' + (count - list.length) + ' earlier comment' + (count - list.length === 1 ? '' : 's') + ' not shown</div>' : '') + icThreadHtml(list) + '</div>' : '') +
+          '<div class="ic-form-slot"></div></div>';
+      }).join('');
+      box.hidden = false;
+    }
+    function openIssueCommentForm(btn) {
+      var slot = btn.closest('.ic-row').querySelector('.ic-form-slot');
+      if (slot.innerHTML) { slot.innerHTML = ''; return; }
+      slot.innerHTML = '<div class="ic-form"><div class="ic-chips">' + IC_QUICK.map(function (q, n) {
+        return '<button type="button" class="ic-chip" data-ic-quick="' + n + '" onclick="icQuick(this)">' + escapeHtmlClient(q[0]) + '</button>';
+      }).join('') + '</div>' +
+        '<textarea class="ic-input" rows="2" maxlength="300" placeholder="What did you check?" oninput="this.parentNode.querySelector(\'.ic-err\').textContent=\'\'"></textarea>' +
+        '<div class="ic-err"></div>' +
+        '<div class="ic-actions"><label class="ic-recheck-label">Check again in <select class="ic-recheck">' +
+          '<option value="0">No reminder</option><option value="10">10 min</option><option value="15" selected>15 min</option><option value="30">30 min</option></select></label>' +
+          '<span class="ic-spacer"></span>' +
+          '<button type="button" class="adm-btn" onclick="this.closest(\'.ic-form-slot\').innerHTML=\'\'">Cancel</button>' +
+          '<button type="button" class="adm-btn primary" onclick="saveIssueComment(this)">Save comment</button></div></div>';
+      slot.querySelector('.ic-input').focus();
+    }
+    function icQuick(btn) {
+      var form = btn.closest('.ic-form');
+      var q = IC_QUICK[Number(btn.getAttribute('data-ic-quick'))];
+      if (!q) return;
+      form.querySelector('.ic-input').value = q[1];
+      form.querySelector('.ic-err').textContent = '';
+    }
+    function saveIssueComment(btn) {
+      var row = btn.closest('.ic-row');
+      var race = _icRace;
+      if (!row || !race) return;
+      var code = row.getAttribute('data-ic-code');
+      var input = row.querySelector('.ic-input');
+      var err = row.querySelector('.ic-err');
+      var text = input.value.trim();
+      if (!text) { err.textContent = 'Write a comment first'; input.focus(); return; }
+      btn.disabled = true;
+      btn.textContent = 'Saving...';
+      fetch('/api/issue-comments', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ raceId: race.id, code: code, text: text, recheckMin: Number(row.querySelector('.ic-recheck').value), race: race.meeting + ' R' + race.rNo + ' (' + race.country + ')', date: race.date }),
+      })
+        .then(function (res) { if (!res.ok) return throwWithServerError(res); return res.json(); })
+        .then(function (j) {
+          _issueComments[j.key] = { raceId: j.raceId, code: j.code, count: j.count, comments: j.comments };
+          icRebuildIndex();
+          applyCommentMarkFor(document.querySelector('td.cell.time[data-race-id="' + race.id + '"]'));
+          if (_icRace && _icRace.id === race.id) renderIssueComments(race);
+        })
+        .catch(function (e) {
+          btn.disabled = false;
+          btn.textContent = 'Save comment';
+          err.textContent = 'Could not save: ' + e.message;
+        });
     }
 
     // --- ClickUp tickets from a race's issues (Oct 2026, per Dinesh: "edawadu
@@ -4165,6 +4323,8 @@
       restoreFilterState();
       updateAllTrader();
       applyFilters();
+      loadIssueComments();
+      setInterval(loadIssueComments, 60 * 1000);
       scheduleAutoRefresh();
       startUpcomingTicker();
 

@@ -4740,6 +4740,74 @@ app.post('/api/race/:raceId/runner/:runnerId/missing-jockey-ignore', requireWork
 });
 
 // Integrity check Ignore (26 Nov 2026): see applyIntegrityIgnores.
+// Issue comments (8 Dec 2026, per Dinesh, approved draft): a short note on
+// a race's issue -- "checked the official site, it's the same there, check
+// again in a bit" -- so the next person sees someone already looked. Per
+// race + issue code, with an optional "check again at". It doesn't change
+// the issue, the grid flag or any alert (Ignore / Not at source yet do that).
+// Kept in the data folder for ISSUE_COMMENT_KEEP_DAYS after the last comment.
+const ISSUE_COMMENTS_PATH = process.env.ISSUE_COMMENTS_PATH || path.join(ACTIVITY_LOG_DIR, 'issue-comments.json');
+const ISSUE_COMMENT_KEEP_DAYS = 7;
+const ISSUE_COMMENT_RECHECK_MIN = [0, 10, 15, 30];
+const ISSUE_COMMENT_SHOW = 3;
+let issueComments = {};
+try {
+  if (fs.existsSync(ISSUE_COMMENTS_PATH)) issueComments = JSON.parse(fs.readFileSync(ISSUE_COMMENTS_PATH, 'utf8'));
+} catch (err) {
+  console.warn(`[race-dashboard] WARNING: could not read ${ISSUE_COMMENTS_PATH}: ${err.message} -- starting with no issue comments`);
+}
+function saveIssueComments() {
+  const cutoff = Date.now() - ISSUE_COMMENT_KEEP_DAYS * 86400000;
+  for (const [k, v] of Object.entries(issueComments)) {
+    const last = v && v.comments && v.comments[v.comments.length - 1];
+    if (!last || Date.parse(last.at) < cutoff) delete issueComments[k];
+  }
+  fs.mkdirSync(path.dirname(ISSUE_COMMENTS_PATH), { recursive: true });
+  const tmp = `${ISSUE_COMMENTS_PATH}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(issueComments), 'utf8');
+  fs.renameSync(tmp, ISSUE_COMMENTS_PATH);
+}
+const issueCommentView = (v) => ({ raceId: v.raceId, code: v.code, count: v.comments.length, comments: v.comments.slice(-ISSUE_COMMENT_SHOW) });
+
+// ?race=<id> for one race; otherwise everything commented in the last 2 days
+// (the grid's comment icons). Every login can read them; work logins post.
+app.get('/api/issue-comments', (req, res) => {
+  const raceId = String(req.query.race || '');
+  const since = Date.now() - 2 * 86400000;
+  const comments = {};
+  for (const [k, v] of Object.entries(issueComments)) {
+    if (!v || !v.comments || !v.comments.length) continue;
+    if (raceId ? v.raceId !== raceId : Date.parse(v.comments[v.comments.length - 1].at) < since) continue;
+    comments[k] = issueCommentView(v);
+  }
+  res.json({ comments, canComment: Boolean(accessOf(req).work) });
+});
+
+app.post('/api/issue-comments', requireWork, (req, res) => {
+  const { raceId, code, text, recheckMin, race, date } = req.body || {};
+  if (typeof raceId !== 'string' || !/^[\w-]{1,80}$/.test(raceId)) return res.status(400).json({ error: 'Bad race' });
+  if (typeof code !== 'string' || !/^[a-z0-9-]{2,40}$/.test(code)) return res.status(400).json({ error: 'Bad issue' });
+  const note = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!note) return res.status(400).json({ error: 'Write a comment first' });
+  if (note.length > 300) return res.status(400).json({ error: 'Keep it under 300 characters' });
+  const mins = Number(recheckMin) || 0;
+  if (!ISSUE_COMMENT_RECHECK_MIN.includes(mins)) return res.status(400).json({ error: 'Check again in 10, 15 or 30 min' });
+  const key = `${raceId}|${code}`;
+  const now = new Date();
+  const entry = issueComments[key] || (issueComments[key] = { raceId, code, comments: [] });
+  entry.race = String(race || entry.race || '').slice(0, 120);
+  if (typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date)) entry.date = date;
+  entry.comments.push({ by: req.session.username, at: now.toISOString(), text: note, ...(mins ? { recheckAt: new Date(now.getTime() + mins * 60000).toISOString() } : {}) });
+  entry.comments = entry.comments.slice(-20);
+  try {
+    saveIssueComments();
+  } catch (err) {
+    return res.status(500).json({ error: `Could not save: ${err.message}` });
+  }
+  logActivity(req, 'issue-comment', { detail: `${entry.race || raceId}: ${code}: ${note.slice(0, 120)}` });
+  res.json({ ok: true, key, ...issueCommentView(entry) });
+});
+
 app.post('/api/race/:raceId/integrity-ignore', requireWork, (req, res) => {
   const { raceId } = req.params;
   const { code, key, ignored, race, text } = req.body || {};
