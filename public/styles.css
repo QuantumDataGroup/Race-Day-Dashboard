@@ -1462,3 +1462,31 @@ html.is-app .install-app-btn { display: none; }
 .tk-dialog-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
 .tk-dialog-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 14px 20px; border-top: 1px solid var(--border); font-size: 13px; color: var(--muted); }
 .tk-dialog-msg { margin: 0; font-size: 13px; }
+
+/* Issue comments in the race popup + the grid cell's comment icon (8 Dec 2026, per Dinesh). */
+.cell-comment-icon { color: var(--adm-info); font-size: 10px; margin-left: 3px; cursor: help; }
+.ic-block { margin: 0 0 12px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-sm, 6px); font-size: 13px; }
+.ic-head { font-size: 12px; font-weight: 600; color: var(--muted); margin: 0 0 6px; display: flex; align-items: center; gap: 6px; }
+.ic-row + .ic-row { border-top: 1px solid var(--border); margin-top: 8px; padding-top: 8px; }
+.ic-line { display: flex; align-items: flex-start; gap: 8px; }
+.ic-line > .fa-triangle-exclamation { color: var(--adm-warn); margin-top: 3px; font-size: 12px; }
+.ic-text { flex: 1; min-width: 0; color: var(--fg); overflow-wrap: anywhere; }
+.ic-btn { flex: none; display: inline-flex; align-items: center; gap: 5px; font-size: 12px; padding: 3px 10px; }
+.ic-thread { margin: 6px 0 0 20px; display: flex; flex-direction: column; gap: 6px; }
+.ic-c { border-left: 2px solid var(--adm-info); padding: 2px 0 2px 10px; color: var(--fg); overflow-wrap: anywhere; }
+.ic-meta { font-size: 12px; color: var(--muted); margin-bottom: 2px; }
+.ic-more { font-size: 12px; color: var(--muted); }
+.ic-due { display: inline-flex; align-items: center; gap: 4px; margin-left: 4px; padding: 1px 7px; border-radius: 4px; font-size: 11px; font-weight: 600; color: var(--adm-dl); background: var(--adm-dl-bg); }
+.ic-due-now { color: var(--adm-warn); background: var(--adm-warn-bg); }
+.ic-form { margin: 8px 0 0 20px; display: flex; flex-direction: column; gap: 6px; }
+.ic-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.ic-chip { font: inherit; font-size: 12px; padding: 3px 10px; border-radius: 999px; border: 1px solid var(--border); background: transparent; color: var(--fg); cursor: pointer; }
+.ic-chip:hover { border-color: var(--adm-info); color: var(--adm-info); }
+.ic-input { font: inherit; font-size: 13px; color: var(--fg); background: var(--sub-bg, transparent); border: 1px solid var(--input-border, var(--border)); border-radius: var(--radius-sm, 6px); padding: 7px 9px; resize: vertical; width: 100%; box-sizing: border-box; }
+.ic-err { font-size: 12px; color: var(--adm-warn); }
+.ic-err:empty { display: none; }
+.ic-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.ic-recheck-label { font-size: 12px; color: var(--muted); display: inline-flex; align-items: center; gap: 6px; }
+.ic-recheck { font: inherit; font-size: 12px; color: var(--fg); background: var(--sub-bg, transparent); border: 1px solid var(--input-border, var(--border)); border-radius: 4px; padding: 3px 6px; }
+.ic-spacer { flex: 1; }
+@media (max-width: 640px) { .ic-thread, .ic-form { margin-left: 0; } .ic-line { flex-wrap: wrap; } }
