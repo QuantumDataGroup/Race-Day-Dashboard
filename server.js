@@ -4781,7 +4781,27 @@ app.get('/api/issue-comments', (req, res) => {
     if (raceId ? v.raceId !== raceId : Date.parse(v.comments[v.comments.length - 1].at) < since) continue;
     comments[k] = issueCommentView(v);
   }
-  res.json({ comments, canComment: Boolean(accessOf(req).work) });
+  res.json({ comments, canComment: Boolean(accessOf(req).work), me: req.session.username, admin: isAdmin(req) });
+});
+
+// Delete one comment (8 Dec 2026, per Dinesh): your own, or any as an admin.
+// A comment is picked by its issue key and its `at` time.
+app.post('/api/issue-comments/delete', requireWork, (req, res) => {
+  const { key, at } = req.body || {};
+  const entry = typeof key === 'string' ? issueComments[key] : null;
+  const idx = entry ? entry.comments.findIndex((c) => c.at === at) : -1;
+  if (idx === -1) return res.status(404).json({ error: 'That comment is already gone' });
+  const c = entry.comments[idx];
+  if (c.by !== req.session.username && !isAdmin(req)) return res.status(403).json({ error: 'You can delete only your own comments' });
+  entry.comments.splice(idx, 1);
+  if (!entry.comments.length) delete issueComments[key];
+  try {
+    saveIssueComments();
+  } catch (err) {
+    return res.status(500).json({ error: `Could not save: ${err.message}` });
+  }
+  logActivity(req, 'issue-comment-delete', { detail: `${entry.race || entry.raceId}: ${entry.code}: ${c.by}: ${String(c.text).slice(0, 120)}` });
+  res.json({ ok: true, key, ...(issueComments[key] ? issueCommentView(issueComments[key]) : { raceId: entry.raceId, code: entry.code, count: 0, comments: [] }) });
 });
 
 app.post('/api/issue-comments', requireWork, (req, res) => {
