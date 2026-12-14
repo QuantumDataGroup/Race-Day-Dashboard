@@ -683,7 +683,7 @@ popup keeps the grid's copy and shows each as a line (`integrityLinesHtml`). The
   `nedsReadRaces` with the 3-hourly jockey check).
 - **Official sites** (`official-sites.js`, System Health card → "Show sites"): Dinesh's list of
   official racing sites per country and code. Each address is opened 3 times a day, every 8 h (one GET, 3 s
-  apart); 401/403/429 or a bot-check page = Blocked, left alone 6 h (never try to get past a bot
+  apart); 401/403/406/429 or a bot-check page = Blocked, left alone 6 h (never try to get past a bot
   check). The master admin turns a site off / on (`official-sites-state.json`). Reading race data
   from each site is still to be added site by site.
 
