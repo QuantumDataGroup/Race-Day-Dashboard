@@ -1026,7 +1026,7 @@ async function runHealthChecks() {
     const os = officialSummary();
     add('official-sites', 'Official sites', 'ok',
       officialState.lastRunAt ? `${os.ok} of ${os.on} reachable` : 'Not checked yet',
-      [`${os.total} official racing sites (one per country / code), each opened once an hour to see it can be reached`,
+      [`${os.total} official racing sites (one per country / code), each opened 3 times a day (every 8 h) to see it can be reached`,
         os.blocked ? `${os.blocked} blocked (left alone for 6 h)` : '', os.error ? `${os.error} not answering` : '',
         os.total - os.on ? `${os.total - os.on} turned off` : '',
         officialState.lastRunAt ? `last ${fmtTime(officialState.lastRunAt)}` : ''].filter(Boolean).join(' · '));
@@ -4361,7 +4361,8 @@ app.post('/api/admin/jobs/:key', requireWork, (req, res) => {
 // (and the whole job off with its switch). Reading race data from these
 // sites is added site by site.
 const OFFICIAL_STATE_PATH = path.join(ACTIVITY_LOG_DIR, 'official-sites-state.json');
-const OFFICIAL_EVERY_MS = 60 * 60 * 1000;
+// 3 times in 24 h (14 Dec 2026, per Dinesh: "24h ku 3 times check pannunga").
+const OFFICIAL_EVERY_MS = 8 * 60 * 60 * 1000;
 const OFFICIAL_GAP_MS = 3 * 1000;
 const OFFICIAL_TIMEOUT_MS = 20 * 1000;
 const OFFICIAL_BLOCK_PAUSE_MS = 6 * 60 * 60 * 1000;
@@ -4966,6 +4967,17 @@ const ISSUE_COMMENTS_PATH = process.env.ISSUE_COMMENTS_PATH || path.join(ACTIVIT
 const ISSUE_COMMENT_KEEP_DAYS = 7;
 const ISSUE_COMMENT_RECHECK_MIN = [0, 10, 15, 30];
 const ISSUE_COMMENT_SHOW = 3;
+// "I checked" marks (14 Dec 2026, per Dinesh, approved draft): one click
+// under an issue records who looked, when and what they found, so the next
+// person sees "checked 3 times, last Kumar 10:16, still the same" on the
+// grid cell and in the popup. Stored in the same thread as the comments
+// (kind: 'check'); like comments they change nothing about the issue.
+const ISSUE_CHECK_RESULTS = {
+  same: 'Checked: still the same',
+  fixed: 'Checked: fixed on the official site',
+  told: 'Checked: told the data team',
+};
+const ISSUE_THREAD_KEEP = 30;
 let issueComments = {};
 try {
   if (fs.existsSync(ISSUE_COMMENTS_PATH)) issueComments = JSON.parse(fs.readFileSync(ISSUE_COMMENTS_PATH, 'utf8'));
@@ -4983,7 +4995,18 @@ function saveIssueComments() {
   fs.writeFileSync(tmp, JSON.stringify(issueComments), 'utf8');
   fs.renameSync(tmp, ISSUE_COMMENTS_PATH);
 }
-const issueCommentView = (v) => ({ raceId: v.raceId, code: v.code, count: v.comments.length, comments: v.comments.slice(-ISSUE_COMMENT_SHOW) });
+const issueCommentView = (v) => {
+  const checks = v.comments.filter((c) => c.kind === 'check');
+  return {
+    raceId: v.raceId,
+    code: v.code,
+    count: v.comments.length,
+    notes: v.comments.length - checks.length,
+    checks: checks.length,
+    lastCheck: checks[checks.length - 1] || null,
+    comments: v.comments.slice(-ISSUE_COMMENT_SHOW),
+  };
+};
 
 // ?race=<id> for one race; otherwise everything commented in the last 2 days
 // (the grid's comment icons). Every login can read them; work logins post.
@@ -5016,14 +5039,16 @@ app.post('/api/issue-comments/delete', requireWork, (req, res) => {
     return res.status(500).json({ error: `Could not save: ${err.message}` });
   }
   logActivity(req, 'issue-comment-delete', { detail: `${entry.race || entry.raceId}: ${entry.code}: ${c.by}: ${String(c.text).slice(0, 120)}` });
-  res.json({ ok: true, key, ...(issueComments[key] ? issueCommentView(issueComments[key]) : { raceId: entry.raceId, code: entry.code, count: 0, comments: [] }) });
+  res.json({ ok: true, key, ...(issueComments[key] ? issueCommentView(issueComments[key]) : { raceId: entry.raceId, code: entry.code, count: 0, notes: 0, checks: 0, lastCheck: null, comments: [] }) });
 });
 
 app.post('/api/issue-comments', requireWork, (req, res) => {
-  const { raceId, code, text, recheckMin, race, date } = req.body || {};
+  const { raceId, code, text, recheckMin, race, date, kind, result } = req.body || {};
   if (typeof raceId !== 'string' || !/^[\w-]{1,80}$/.test(raceId)) return res.status(400).json({ error: 'Bad race' });
   if (typeof code !== 'string' || !/^[a-z0-9-]{2,40}$/.test(code)) return res.status(400).json({ error: 'Bad issue' });
-  const note = String(text || '').replace(/\s+/g, ' ').trim();
+  const isCheck = kind === 'check';
+  if (isCheck && !Object.prototype.hasOwnProperty.call(ISSUE_CHECK_RESULTS, result)) return res.status(400).json({ error: 'Pick what you found' });
+  const note = isCheck ? ISSUE_CHECK_RESULTS[result] : String(text || '').replace(/\s+/g, ' ').trim();
   if (!note) return res.status(400).json({ error: 'Write a comment first' });
   if (note.length > 300) return res.status(400).json({ error: 'Keep it under 300 characters' });
   const mins = Number(recheckMin) || 0;
@@ -5033,14 +5058,20 @@ app.post('/api/issue-comments', requireWork, (req, res) => {
   const entry = issueComments[key] || (issueComments[key] = { raceId, code, comments: [] });
   entry.race = String(race || entry.race || '').slice(0, 120);
   if (typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date)) entry.date = date;
-  entry.comments.push({ by: req.session.username, at: now.toISOString(), text: note, ...(mins ? { recheckAt: new Date(now.getTime() + mins * 60000).toISOString() } : {}) });
-  entry.comments = entry.comments.slice(-20);
+  entry.comments.push({
+    by: req.session.username,
+    at: now.toISOString(),
+    text: note,
+    ...(isCheck ? { kind: 'check', result } : {}),
+    ...(mins ? { recheckAt: new Date(now.getTime() + mins * 60000).toISOString() } : {}),
+  });
+  entry.comments = entry.comments.slice(-ISSUE_THREAD_KEEP);
   try {
     saveIssueComments();
   } catch (err) {
     return res.status(500).json({ error: `Could not save: ${err.message}` });
   }
-  logActivity(req, 'issue-comment', { detail: `${entry.race || raceId}: ${code}: ${note.slice(0, 120)}` });
+  logActivity(req, isCheck ? 'issue-check' : 'issue-comment', { detail: `${entry.race || raceId}: ${code}: ${note.slice(0, 120)}` });
   res.json({ ok: true, key, ...issueCommentView(entry) });
 });
 

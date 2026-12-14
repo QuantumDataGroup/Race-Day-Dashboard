@@ -1491,7 +1491,15 @@ html.is-app .install-app-btn { display: none; }
 .ic-recheck-label { font-size: 12px; color: var(--muted); display: inline-flex; align-items: center; gap: 6px; }
 .ic-recheck { font: inherit; font-size: 12px; color: var(--fg); background: var(--sub-bg, transparent); border: 1px solid var(--input-border, var(--border)); border-radius: 4px; padding: 3px 6px; }
 .ic-spacer { flex: 1; }
-@media (max-width: 640px) { .ic-thread, .ic-form { margin-left: 0; } .ic-line { flex-wrap: wrap; } }
+/* "I checked" marks (14 Dec 2026) */
+.cell-check-badge { display: inline-flex; align-items: center; gap: 2px; margin-left: 3px; padding: 0 4px; border-radius: 4px; font-size: 10px; font-weight: 600; line-height: 14px; color: var(--adm-ok); background: var(--adm-ok-bg); cursor: help; vertical-align: middle; white-space: nowrap; }
+.cell-check-badge.due { color: var(--adm-dl); background: var(--adm-dl-bg); }
+.cell-check-badge i { font-size: 9px; }
+.ic-check-btn { color: var(--adm-ok); }
+.ic-sum { margin: 6px 0 0 20px; padding: 5px 9px; border-radius: 4px; font-size: 12px; color: var(--adm-ok); background: var(--adm-ok-bg); overflow-wrap: anywhere; }
+.ic-c-check { border-left-color: var(--adm-ok); }
+.ic-ok { color: var(--adm-ok); margin-right: 5px; }
+@media (max-width: 640px) { .ic-thread, .ic-form, .ic-sum { margin-left: 0; } .ic-line { flex-wrap: wrap; } }
 
 /* Re-scrape needed pill on the meeting row + summary chip (8 Dec 2026, per Dinesh). */
 .rs-detail { display: inline-block; position: relative; margin-left: 6px; vertical-align: middle; }
