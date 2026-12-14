@@ -105,6 +105,7 @@ const {
 } = require('./raceView');
 const { createIssueTracker, priorityFor } = require('./issue-tracker');
 const { SITES: OFFICIAL_SITES, NO_SITE: OFFICIAL_NO_SITE, siteUrls } = require('./official-sites');
+const { LETROT_BASE, parseLetrotDay, parseLetrotMeeting } = require('./letrot');
 const { createClickUp } = require('./clickup');
 const { createPush } = require('./push');
 const { createReports } = require('./reports');
@@ -2074,7 +2075,7 @@ function saveRunnerCheckIgnores() {
 const WEIGHT_ISSUES_FOR_ALL = process.env.WEIGHT_ISSUES === 'all';
 function attachRunnersCheck(docs) {
   for (const doc of docs) {
-    const entry = runnersCheckState.races[doc._id];
+    const entry = runnerCheckEntryFor(doc._id);
     if (!entry || !entry.items.length) continue;
     const live = entry.items.filter((it) => stillDiffers(doc, it, entry.source) && !runnerIssueIgnored(doc._id, it));
     const items = WEIGHT_ISSUES_FOR_ALL ? live : live.filter((it) => it.field !== 'weight');
@@ -3228,7 +3229,11 @@ function applyTimeMismatch(docs) {
     doc.sourceMissingFrom = miss ? miss.src : null;
     const abd = rasTimes.sourceAbandoned && rasTimes.sourceAbandoned.get(doc._id);
     doc.sourceAbandoned = abd && !doc.resultString && !doc.isAbandoned && !/abandon/i.test(String(doc.rStatus || '')) ? abd : null;
-    const t = rasTimes.byRace.get(doc._id);
+    let t = rasTimes.byRace.get(doc._id);
+    // Official site time (LeTROT, 14 Dec 2026) where RAS / Neds have none;
+    // worked out against our time now, so fixing ours clears it at once.
+    const off = !t && officialRaces.races[doc._id];
+    if (off && off.start && doc.rScheduleTimeUTC) t = { rasUtc: off.start, mins: Math.round((Date.parse(off.start) - utcMs(doc.rScheduleTimeUTC)) / 60000), src: off.srcName || 'Official site' };
     if (!t || Math.abs(t.mins) <= TIME_MISMATCH_MIN || doc.resultString || doc.isAbandoned) continue;
     if (!(utcMs(doc.rScheduleTimeUTC) > now)) continue;
     if (timeMismatchIgnores[`${doc._id}|${t.rasUtc}`]) continue;
@@ -4167,7 +4172,7 @@ app.post('/api/missing-runners/ignore', requireWork, (req, res) => {
   const { key, ignored } = req.body || {};
   if (typeof key !== 'string' || key.length > 500) return res.status(400).json({ error: 'key is required' });
   const raceId = key.split('|')[0];
-  const entry = runnersCheckState.races[raceId];
+  const entry = runnerCheckEntryFor(raceId);
   const item = entry && entry.items.find((it) => runnerIssueKey(raceId, it) === key);
   const saved = runnerCheckIgnores[key];
   if (ignored && !item) return res.status(404).json({ error: 'That issue is no longer in the last check' });
@@ -4532,6 +4537,7 @@ app.get('/api/admin/official-sites', requirePermission('health'), async (req, re
         offBy: officialState.off[s.url] ? officialState.off[s.url].by : null,
         meetingsToday: meetingsToday[`${s.discipline}|${s.country}`] || 0,
         meet: officialRowMeet(s),
+        dataRun: officialRaces.sites[s.url] || null,
         sharedWith: byUrl[s.url].filter((x) => x !== `${s.countryName} ${s.discipline}`),
       })),
       noSite: OFFICIAL_NO_SITE, summary: officialSummary(), lastRunAt: officialState.lastRunAt, running: officialRunning, today: todayStr(),
@@ -4559,6 +4565,131 @@ app.post('/api/admin/official-sites/switch', requireWork, (req, res) => {
   if (on) runOfficialSitesCheck(url).catch(() => {});
   res.json({ ok: true, url, on });
 });
+
+// --- Official site data: LeTROT (14 Dec 2026, per Dinesh: "LeTROT data check
+// start pannunga") -----------------------------------------------------------
+// Our French harness races today and tomorrow against www.letrot.com (see
+// letrot.js), with the official sites check (every OFFICIAL_EVERY_MS, its job
+// switch and the site's own on/off): one GET for the day's meeting list, then
+// one per meeting we have, OFFICIAL_GAP_MS apart. Runners go through the same
+// compareRunners as RAS / Neds (field, non-partants = scratchings, names,
+// missing drivers) and show as runner issues; the race time goes to the time
+// mismatch check (FR isn't in TIME_CHECK_COUNTRIES). Both feed the grid,
+// the popup and the Re-scrape needed alerts. A blocked answer (401 / 403 /
+// 406 / 429 / bot check) stops the run and leaves the site alone for 6 h.
+const OFFICIAL_RACES_PATH = path.join(ACTIVITY_LOG_DIR, 'official-races-state.json');
+const LETROT_SITE_URL = 'https://www.letrot.com/';
+let officialRaces = { races: {}, sites: {} };
+try {
+  if (fs.existsSync(OFFICIAL_RACES_PATH)) officialRaces = { ...officialRaces, ...JSON.parse(fs.readFileSync(OFFICIAL_RACES_PATH, 'utf8')) };
+} catch (err) {
+  console.warn(`[race-dashboard] WARNING: could not read ${OFFICIAL_RACES_PATH}: ${err.message} -- starting with no official site race checks`);
+}
+function saveOfficialRaces() {
+  try { fs.writeFileSync(OFFICIAL_RACES_PATH, JSON.stringify(officialRaces), 'utf8'); } catch (err) { /* in memory still works */ }
+}
+// RAS / Neds runner check entry merged with the official site's, for one race.
+function runnerCheckEntryFor(raceId) {
+  const a = runnersCheckState.races && runnersCheckState.races[raceId];
+  const b = officialRaces.races[raceId];
+  if (!b || !b.items || !b.items.length) return a;
+  if (!a) return b;
+  return { ...a, items: unionRunnerItems(a.items, b.items) };
+}
+// One polite GET; a blocked answer throws with .blocked.
+async function officialGet(url) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), OFFICIAL_TIMEOUT_MS);
+  try {
+    const res = await fetch(url, { redirect: 'follow', signal: ctrl.signal, headers: { 'User-Agent': 'Mozilla/5.0 (compatible; RaceDayDashboard/1.0)', Accept: 'text/html,application/xhtml+xml,*/*;q=0.8' } });
+    const body = await res.text();
+    if ([401, 403, 406, 429].includes(res.status) || (body.length < 40000 && OFFICIAL_CHALLENGE_RE.test(body))) {
+      throw Object.assign(new Error(`blocked (HTTP ${res.status})`), { blocked: true });
+    }
+    if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
+    return body;
+  } catch (err) {
+    if (err.name === 'AbortError') throw new Error(`no answer in ${OFFICIAL_TIMEOUT_MS / 1000} s (${url})`);
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+let letrotRunning = false;
+async function runLetrotCheck() {
+  if (letrotRunning || !jobOn('official-sites') || officialState.off[LETROT_SITE_URL]) return;
+  const siteCheck = officialState.byUrl[LETROT_SITE_URL];
+  if (siteCheck && siteCheck.blockedUntil && siteCheck.blockedUntil > Date.now()) return;
+  letrotRunning = true;
+  const run = { at: new Date().toISOString(), meetings: 0, races: 0, differences: 0, timeDiffs: 0, notOnSite: [], requests: 0, error: null };
+  const today = todayStr();
+  const dates = [today, shiftDateStr(today, 1)];
+  const races = {};
+  let requests = 0;
+  const get = async (url) => {
+    if (requests++) await sleep(OFFICIAL_GAP_MS);
+    return officialGet(url);
+  };
+  try {
+    const ours = await (await getClient()).db().collection('races')
+      .find({ rDate: { $in: dates }, rCountry: 'FR', rDiscipline: 'H', isHidden: { $ne: true }, isTrail: { $ne: true } })
+      .project({
+        rDate: 1, rCourseDisplayName: 1, rCountry: 1, rDiscipline: 1, rNo: 1, rScheduleTimeUTC: 1, resultString: 1,
+        'runners.tabNo': 1, 'runners.horseName': 1, 'runners.isScratched': 1, 'runners.jockey': 1, 'runners.weight': 1, 'runners.bp': 1,
+      })
+      .toArray();
+    const dayPage = { [dates[0]]: 'aujourd-hui', [dates[1]]: 'demain' };
+    for (const date of dates) {
+      const mine = ours.filter((r) => r.rDate === date);
+      if (!mine.length) continue;
+      const list = (parseLetrotDay(await get(`${LETROT_BASE}/courses/${dayPage[date]}`)) || []).filter((m) => m.date === date);
+      for (const course of [...new Set(mine.map((r) => r.rCourseDisplayName))]) {
+        const m = list.find((x) => sameCourseName(course, x.name));
+        if (!m) { run.notOnSite.push(`${course} (${date})`); continue; }
+        const meeting = parseLetrotMeeting(await get(`${LETROT_BASE}/courses/programme/${m.date}/${encodeURIComponent(m.id)}`));
+        if (!meeting) continue;
+        run.meetings++;
+        for (const race of mine.filter((r) => r.rCourseDisplayName === course)) {
+          const lr = meeting.races.find((x) => x.rNo === race.rNo);
+          if (!lr || race.resultString) continue;
+          const items = lr.runners.length ? compareRunners(race, lr.runners).map((it) => ({ ...it, src: 'letrot' })) : [];
+          const start = Number.isFinite(lr.start) ? new Date(lr.start).toISOString() : null;
+          races[race._id] = {
+            date, items, source: 'letrot', srcName: 'LeTROT', start, checkedAt: new Date().toISOString(),
+            meeting: race.rCourseDisplayName, country: race.rCountry, discipline: race.rDiscipline, rNo: race.rNo,
+            counts: lr.runners.length ? countRunners(race, lr.runners) : null,
+          };
+          run.races++;
+          run.differences += items.length;
+          if (start && race.rScheduleTimeUTC && Math.abs(Date.parse(start) - utcMs(race.rScheduleTimeUTC)) > TIME_MISMATCH_MIN * 60000) run.timeDiffs++;
+        }
+      }
+    }
+    // This run replaces LeTROT's earlier results; anything older than yesterday goes.
+    const keepFrom = shiftDateStr(today, -1);
+    for (const [id, e] of Object.entries(officialRaces.races)) {
+      if (e.source === 'letrot' || !e.date || e.date < keepFrom) delete officialRaces.races[id];
+    }
+    Object.assign(officialRaces.races, races);
+    for (const key of memoCache.keys()) if (dates.some((d) => key.startsWith(`docs|${d}|`)) || key.startsWith('race|')) memoCache.delete(key);
+  } catch (err) {
+    run.error = err.message;
+    if (err.blocked) {
+      officialState.byUrl[LETROT_SITE_URL] = { ...(officialState.byUrl[LETROT_SITE_URL] || {}), status: 'blocked', error: err.message, at: new Date().toISOString(), blockedUntil: Date.now() + OFFICIAL_BLOCK_PAUSE_MS };
+      saveOfficialState();
+    }
+    console.warn(`[race-dashboard] WARNING: LeTROT check failed: ${err.message}`);
+  } finally {
+    run.requests = requests;
+    officialRaces.sites[LETROT_SITE_URL] = run;
+    saveOfficialRaces();
+    letrotRunning = false;
+  }
+}
+setTimeout(() => {
+  runLetrotCheck().catch(() => {});
+  setInterval(() => runLetrotCheck().catch(() => {}), OFFICIAL_EVERY_MS);
+}, 6 * 60 * 1000);
 
 app.get('/api/admin/overview', requirePermission('activity'), (req, res) => {
   try {
