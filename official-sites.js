@@ -60,7 +60,7 @@ const SITES = [
   // Harness
   ['H', 'AUS', 'Australia', 'Harness Racing Australia', 'https://www.harness.org.au/'],
   ['H', 'NZ', 'New Zealand', 'Harness Racing New Zealand', 'https://www.hrnz.co.nz/'],
-  ['H', 'FR', 'France', 'LeTROT', 'https://www.letrot.com/'],
+  ['H', 'FR', 'France', 'LeTROT', 'https://www.letrot.com/', { dataCheck: 'Runners, non-partants (scratchings), drivers and race times, every meeting we have (letrot.js)' }],
   ['H', 'DEN', 'Denmark', 'Paris Turf', 'https://www.paris-turf.com/'],
   ['H', 'DEN', 'Denmark', 'Swedish Horse Racing', 'https://www.swedishhorseracing.com/races#/calendar/2022-06-29'],
   ['H', 'BEL', 'Belgium', 'Belgium Horse Racing', 'https://belgiumhorseracing.be/'],

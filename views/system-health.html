@@ -211,6 +211,9 @@
         return '<tr><td>' + CODE_NAME[s.discipline] + '</td><td>' + esc(s.countryName) + '</td>' +
           '<td><a href="' + esc(s.url) + '" target="_blank" rel="noopener noreferrer">' + esc(s.name) + ' <i class="fa-solid fa-arrow-up-right-from-square"></i></a>' +
           (s.dataCheck ? '<div class="os-sub">Data used: ' + esc(s.dataCheck) + '</div>' : '') +
+          (s.dataRun ? '<div class="os-sub">Data check ' + localTimes(s.dataRun.at) + ': ' + (s.dataRun.error ? 'failed (' + esc(s.dataRun.error) + ')' :
+            s.dataRun.meetings + ' meeting' + (s.dataRun.meetings === 1 ? '' : 's') + ', ' + s.dataRun.races + ' races, ' + s.dataRun.differences + ' runner difference' + (s.dataRun.differences === 1 ? '' : 's') + ', ' + s.dataRun.timeDiffs + ' time difference' + (s.dataRun.timeDiffs === 1 ? '' : 's') +
+            (s.dataRun.notOnSite && s.dataRun.notOnSite.length ? ' · not on the site: ' + esc(s.dataRun.notOnSite.join(', ')) : '')) + '</div>' : '') +
           (s.note ? '<div class="os-sub">' + esc(s.note) + '</div>' : '') +
           (s.sharedWith && s.sharedWith.length ? '<div class="os-sub">Same site for ' + esc(s.sharedWith.join(', ')) + '</div>' : '') + '</td>' +
           '<td><span class="sh-pill sh-' + OS_CLASS[st] + '"><i></i>' + OS_LABEL[st] + '</span>' + (detail ? '<div class="os-sub">' + esc(detail) + '</div>' : '') +
