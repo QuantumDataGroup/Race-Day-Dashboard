@@ -106,6 +106,7 @@ const {
 const { createIssueTracker, priorityFor } = require('./issue-tracker');
 const { SITES: OFFICIAL_SITES, NO_SITE: OFFICIAL_NO_SITE, siteUrls } = require('./official-sites');
 const { LETROT_BASE, parseLetrotDay, parseLetrotMeeting } = require('./letrot');
+const { FRANCE_GALOP_BASE, parseFranceGalopDay, franceGalopSameCourse } = require('./france-galop');
 const { createClickUp } = require('./clickup');
 const { createPush } = require('./push');
 const { createReports } = require('./reports');
@@ -3223,7 +3224,10 @@ function applyTimeMismatch(docs) {
   for (const doc of docs) {
     doc.timeMismatch = null;
     // Second source (C): races the source has and we don't; abandoned there, still open here.
-    const miss = rasTimes.sourceMissing && rasTimes.sourceMissing.get(doc._id);
+    let miss = rasTimes.sourceMissing && rasTimes.sourceMissing.get(doc._id);
+    // France Galop's race count (14 Dec 2026) where RAS / Neds say nothing.
+    const offMiss = officialRaces.races[doc._id];
+    if (!miss && offMiss && offMiss.missingNos && offMiss.missingNos.length) miss = { nos: offMiss.missingNos, src: offMiss.srcName || 'Official site' };
     doc.sourceMissingRaces = miss ? miss.nos : [];
     doc.sourceMissingFrom = miss ? miss.src : null;
     const abd = rasTimes.sourceAbandoned && rasTimes.sourceAbandoned.get(doc._id);
@@ -4689,6 +4693,97 @@ setTimeout(() => {
   runLetrotCheck().catch(() => {});
   setInterval(() => runLetrotCheck().catch(() => {}), OFFICIAL_EVERY_MS);
 }, 6 * 60 * 1000);
+
+// --- Official site data: France Galop (14 Dec 2026, per Dinesh: "France Galop
+// data check start pannunga" / "Yes build pannunga") --------------------------
+// Its robots.txt allows only the day lists (see france-galop.js), so this
+// checks meetings and race counts, not runners: our French gallop meetings
+// today and tomorrow against /en/racing/today and /tomorrow (2 GETs, with the
+// official sites check: every OFFICIAL_EVERY_MS, its job switch and the site's
+// own on/off). A meeting of ours not on the list goes to "not on the site";
+// races France Galop has and we don't go on our last race as "Race missing"
+// (France Galop has them) -- only when every race of ours fits inside their
+// count, so the numbers are sure; any other count difference is only listed.
+// French meetings on the list that we don't have (a course we've had in the
+// last 400 days) are listed too: today always, tomorrow once ours is loaded.
+// A blocked answer leaves the site alone for 6 h, like LeTROT.
+const FRANCE_GALOP_SITE_URL = 'https://www.france-galop.com/en';
+let franceGalopRunning = false;
+async function runFranceGalopCheck() {
+  if (franceGalopRunning || !jobOn('official-sites') || officialState.off[FRANCE_GALOP_SITE_URL]) return;
+  const siteCheck = officialState.byUrl[FRANCE_GALOP_SITE_URL];
+  if (siteCheck && siteCheck.blockedUntil && siteCheck.blockedUntil > Date.now()) return;
+  franceGalopRunning = true;
+  const run = { kind: 'meetings', at: new Date().toISOString(), meetings: 0, races: 0, countDiffs: [], missingRaces: 0, notOnSite: [], notWithUs: [], requests: 0, error: null };
+  const today = todayStr();
+  const dates = [today, shiftDateStr(today, 1)];
+  const races = {};
+  let requests = 0;
+  try {
+    const db = (await getClient()).db();
+    const ours = await db.collection('races')
+      .find({ rDate: { $in: dates }, rCountry: 'FR', rDiscipline: 'T', isHidden: { $ne: true }, isTrail: { $ne: true } })
+      .project({ rDate: 1, rCourseDisplayName: 1, rCountry: 1, rDiscipline: 1, rNo: 1 })
+      .toArray();
+    const known = await db.collection('races').distinct('rCourseDisplayName', { rCountry: 'FR', rDiscipline: 'T', rDate: { $gte: shiftDateStr(today, -400) } });
+    const dayPage = { [dates[0]]: 'today', [dates[1]]: 'tomorrow' };
+    for (const date of dates) {
+      const mine = ours.filter((r) => r.rDate === date);
+      if (!mine.length && date !== today) continue;
+      if (requests++) await sleep(OFFICIAL_GAP_MS);
+      const day = parseFranceGalopDay(await officialGet(`${FRANCE_GALOP_BASE}/en/racing/${dayPage[date]}`));
+      if (!day) throw new Error(`no meeting list on the ${dayPage[date]} page`);
+      if (day.date && day.date !== date) continue; // the site hasn't turned over to our day yet
+      const matched = new Set();
+      for (const course of [...new Set(mine.map((r) => r.rCourseDisplayName))]) {
+        const m = day.meetings.find((x) => franceGalopSameCourse(course, x.name, sameCourseName));
+        if (!m) { run.notOnSite.push(`${course} (${date})`); continue; }
+        matched.add(m);
+        run.meetings++;
+        const list = mine.filter((r) => r.rCourseDisplayName === course).sort((a, b) => a.rNo - b.rNo);
+        run.races += list.length;
+        if (m.cancelled || !m.races || m.races === list.length) continue;
+        run.countDiffs.push(`${course} (${date}): France Galop ${m.races}, ours ${list.length}`);
+        const nos = new Set(list.map((r) => r.rNo));
+        const missingNos = [];
+        for (let k = 1; k <= m.races; k++) if (!nos.has(k)) missingNos.push(k);
+        if (m.races < list.length || missingNos.length !== m.races - list.length) continue;
+        const last = list[list.length - 1];
+        races[last._id] = {
+          date, items: [], missingNos, source: 'france-galop', srcName: 'France Galop', checkedAt: new Date().toISOString(),
+          meeting: course, country: 'FR', discipline: 'T', rNo: last.rNo,
+        };
+        run.missingRaces += missingNos.length;
+      }
+      if (date === today || mine.length) {
+        for (const m of day.meetings) {
+          if (matched.has(m) || m.cancelled) continue;
+          if (known.some((c) => franceGalopSameCourse(c, m.name, sameCourseName))) run.notWithUs.push(`${m.name} (${date})`);
+        }
+      }
+    }
+    // This run replaces France Galop's earlier results.
+    for (const [id, e] of Object.entries(officialRaces.races)) if (e.source === 'france-galop') delete officialRaces.races[id];
+    Object.assign(officialRaces.races, races);
+    for (const key of memoCache.keys()) if (dates.some((d) => key.startsWith(`docs|${d}|`)) || key.startsWith('race|')) memoCache.delete(key);
+  } catch (err) {
+    run.error = err.message;
+    if (err.blocked) {
+      officialState.byUrl[FRANCE_GALOP_SITE_URL] = { ...(officialState.byUrl[FRANCE_GALOP_SITE_URL] || {}), status: 'blocked', error: err.message, at: new Date().toISOString(), blockedUntil: Date.now() + OFFICIAL_BLOCK_PAUSE_MS };
+      saveOfficialState();
+    }
+    console.warn(`[race-dashboard] WARNING: France Galop check failed: ${err.message}`);
+  } finally {
+    run.requests = requests;
+    officialRaces.sites[FRANCE_GALOP_SITE_URL] = run;
+    saveOfficialRaces();
+    franceGalopRunning = false;
+  }
+}
+setTimeout(() => {
+  runFranceGalopCheck().catch(() => {});
+  setInterval(() => runFranceGalopCheck().catch(() => {}), OFFICIAL_EVERY_MS);
+}, 7 * 60 * 1000);
 
 app.get('/api/admin/overview', requirePermission('activity'), (req, res) => {
   try {

@@ -182,6 +182,13 @@
     var osCode = '';
     function osStatus(s) { return s.off ? 'off' : (s.check ? s.check.status : 'none'); }
     // Our meetings today + tomorrow seen by name on the site's page (14 Dec 2026).
+    // France Galop: meetings and race counts only (no runners).
+    function osMeetingsRun(r) {
+      return r.meetings + ' meeting' + (r.meetings === 1 ? '' : 's') + ', ' + r.races + ' races' +
+        ', ' + r.countDiffs.length + ' race count difference' + (r.countDiffs.length === 1 ? '' : 's') + (r.countDiffs.length ? ' (' + esc(r.countDiffs.join('; ')) + ')' : '') +
+        (r.notOnSite && r.notOnSite.length ? ' · not on the site: ' + esc(r.notOnSite.join(', ')) : '') +
+        (r.notWithUs && r.notWithUs.length ? ' · on the site, not with us: ' + esc(r.notWithUs.join(', ')) : '');
+    }
     function osMeetHtml(s) {
       var m = s.meet;
       if (!m || !m.wanted) return s.meetingsToday ? s.meetingsToday + ' today' : '-';
@@ -211,7 +218,7 @@
         return '<tr><td>' + CODE_NAME[s.discipline] + '</td><td>' + esc(s.countryName) + '</td>' +
           '<td><a href="' + esc(s.url) + '" target="_blank" rel="noopener noreferrer">' + esc(s.name) + ' <i class="fa-solid fa-arrow-up-right-from-square"></i></a>' +
           (s.dataCheck ? '<div class="os-sub">Data used: ' + esc(s.dataCheck) + '</div>' : '') +
-          (s.dataRun ? '<div class="os-sub">Data check ' + localTimes(s.dataRun.at) + ': ' + (s.dataRun.error ? 'failed (' + esc(s.dataRun.error) + ')' :
+          (s.dataRun ? '<div class="os-sub">Data check ' + localTimes(s.dataRun.at) + ': ' + (s.dataRun.error ? 'failed (' + esc(s.dataRun.error) + ')' : s.dataRun.kind === 'meetings' ? osMeetingsRun(s.dataRun) :
             s.dataRun.meetings + ' meeting' + (s.dataRun.meetings === 1 ? '' : 's') + ', ' + s.dataRun.races + ' races, ' + s.dataRun.differences + ' runner difference' + (s.dataRun.differences === 1 ? '' : 's') + ', ' + s.dataRun.timeDiffs + ' time difference' + (s.dataRun.timeDiffs === 1 ? '' : 's') +
             (s.dataRun.notOnSite && s.dataRun.notOnSite.length ? ' · not on the site: ' + esc(s.dataRun.notOnSite.join(', ')) : '')) + '</div>' : '') +
           (s.note ? '<div class="os-sub">' + esc(s.note) + '</div>' : '') +

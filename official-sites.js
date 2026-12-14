@@ -50,7 +50,7 @@ const SITES = [
   ['T', 'NED', 'Netherlands', 'NDR', 'https://ndr.nl/selectieproeven/'],
   ['T', 'ARE', 'United Arab Emirates', 'Emirates Racing', 'https://emiratesracing.com/'],
   ['T', 'HK', 'Hong Kong', 'Hong Kong Jockey Club', 'https://www.hkjc.com/english/racing/siresearch.asp'],
-  ['T', 'FR', 'France', 'France Galop', 'https://www.france-galop.com/en'],
+  ['T', 'FR', 'France', 'France Galop', 'https://www.france-galop.com/en', { dataCheck: 'Meetings and race counts, today and tomorrow (france-galop.js) -- its robots.txt shuts meeting and race pages, so no runners' }],
   ['T', 'IND', 'India', 'IndiaRace', 'https://www.indiarace.com/'],
   ['T', 'IND', 'India', 'Bangalore Races', 'https://www.bangaloreraces.com/'],
   ['T', 'IND', 'India', 'Hyderabad Races', 'https://www.hydraces.com/'],
