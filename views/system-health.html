@@ -56,7 +56,7 @@
         <button type="button" class="adm-btn" id="osClose"><i class="fa-solid fa-xmark"></i> Close</button>
       </div>
       <p class="os-note" id="osNote"></p>
-      <div class="os-table-wrap"><table class="os-table"><thead><tr><th>Code</th><th>Country</th><th>Site</th><th>Status</th><th>Checked</th><th title="Meetings in our data today for this country and code">Our meetings today</th><th></th></tr></thead><tbody id="osBody"></tbody></table></div>
+      <div class="os-table-wrap"><table class="os-table"><thead><tr><th>Code</th><th>Country</th><th>Site</th><th>Status</th><th>Checked</th><th title="Our meetings today and tomorrow for this country and code, and how many of them the site's page shows by name">Our meetings seen on site</th><th></th></tr></thead><tbody id="osBody"></tbody></table></div>
       <p class="os-note" id="osNoSite"></p>
     </section>
 
@@ -181,6 +181,15 @@
     var osData = null;
     var osCode = '';
     function osStatus(s) { return s.off ? 'off' : (s.check ? s.check.status : 'none'); }
+    // Our meetings today + tomorrow seen by name on the site's page (14 Dec 2026).
+    function osMeetHtml(s) {
+      var m = s.meet;
+      if (!m || !m.wanted) return s.meetingsToday ? s.meetingsToday + ' today' : '-';
+      var cls = m.found === m.wanted ? 'ok' : (m.found ? 'warn' : 'bad');
+      var today = osData.today;
+      return '<span class="os-meet os-meet-' + cls + '">' + m.found + ' of ' + m.wanted + '</span>' +
+        (m.missing.length ? '<div class="os-sub">Not seen: ' + esc(m.missing.map(function (x) { return x.name + (today && x.date !== today ? ' (tomorrow)' : ''); }).join(', ')) + '</div>' : '');
+    }
     function renderSites() {
       if (!osData) return;
       var sum = osData.summary;
@@ -190,7 +199,8 @@
       }).join('');
       document.getElementById('osNote').innerHTML = esc(sum.ok + ' of ' + sum.on + ' sites reachable' + (sum.blocked ? ' · ' + sum.blocked + ' blocked' : '') + (sum.error ? ' · ' + sum.error + ' not answering' : '') + (sum.total - sum.on ? ' · ' + (sum.total - sum.on) + ' off' : '')) +
         (osData.lastRunAt ? ' · last full check ' + localTimes(osData.lastRunAt) : ' · not checked yet') + (osData.jobOn ? '' : ' · <b>the job is off</b>') +
-        '<br>Each site is opened 3 times a day, every 8 hours (one request, a few seconds apart). A blocked site is left alone for 6 hours; turn a site off to stop checking it. Reading race data from each site is added site by site.';
+        (sum.meetChecked ? ' · our meetings (today + tomorrow) seen on a site: ' + sum.meetSeen + ' of ' + sum.meetChecked : '') +
+        '<br>Each site is opened 3 times a day, every 8 hours (one request, a few seconds apart), and its page is searched for our meetings today and tomorrow by name. "Not seen" can mean that page doesn\'t list the meeting. A blocked site is left alone for 6 hours; turn a site off to stop checking it. Runners, scratchings and times are read site by site.';
       document.getElementById('osBody').innerHTML = osData.sites.filter(function (s) { return !osCode || s.discipline === osCode; }).map(function (s) {
         var st = osStatus(s);
         var ck = s.check || {};
@@ -205,7 +215,7 @@
           (s.sharedWith && s.sharedWith.length ? '<div class="os-sub">Same site for ' + esc(s.sharedWith.join(', ')) + '</div>' : '') + '</td>' +
           '<td><span class="sh-pill sh-' + OS_CLASS[st] + '"><i></i>' + OS_LABEL[st] + '</span>' + (detail ? '<div class="os-sub">' + esc(detail) + '</div>' : '') +
           (s.off && s.offBy ? '<div class="os-sub">off by ' + esc(s.offBy) + '</div>' : '') + '</td>' +
-          '<td>' + (ck.at ? localTimes(ck.at) : '-') + '</td><td>' + (s.meetingsToday || '-') + '</td><td>' + sw + '</td></tr>';
+          '<td>' + (ck.at ? localTimes(ck.at) : '-') + '</td><td>' + osMeetHtml(s) + '</td><td>' + sw + '</td></tr>';
       }).join('');
       var ns = osData.noSite || {};
       document.getElementById('osNoSite').textContent = 'No site in the list yet: ' + Object.keys(ns).map(function (c) { return CODE_NAME[c] + ' – ' + ns[c].join(', '); }).join(' · ');

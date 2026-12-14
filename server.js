@@ -1029,6 +1029,7 @@ async function runHealthChecks() {
       [`${os.total} official racing sites (one per country / code), each opened 3 times a day (every 8 h) to see it can be reached`,
         os.blocked ? `${os.blocked} blocked (left alone for 6 h)` : '', os.error ? `${os.error} not answering` : '',
         os.total - os.on ? `${os.total - os.on} turned off` : '',
+        os.meetChecked ? `our meetings (today + tomorrow) seen on a site: ${os.meetSeen} of ${os.meetChecked}` : '',
         officialState.lastRunAt ? `last ${fmtTime(officialState.lastRunAt)}` : ''].filter(Boolean).join(' · '));
   }
 
@@ -4355,7 +4356,7 @@ app.post('/api/admin/jobs/:key', requireWork, (req, res) => {
 // The official racing site per country and code (official-sites.js), listed
 // on System Health. Each enabled address is opened once every
 // OFFICIAL_EVERY_MS -- one plain GET, one at a time, OFFICIAL_GAP_MS apart --
-// to see it can be reached. A site that answers "blocked" (401 / 403 / 429,
+// to see it can be reached. A site that answers "blocked" (401 / 403 / 406 / 429,
 // or a bot-check page) is left alone for OFFICIAL_BLOCK_PAUSE_MS; we never
 // try to get past a bot check. The master admin can turn any address off
 // (and the whole job off with its switch). Reading race data from these
@@ -4367,6 +4368,61 @@ const OFFICIAL_GAP_MS = 3 * 1000;
 const OFFICIAL_TIMEOUT_MS = 20 * 1000;
 const OFFICIAL_BLOCK_PAUSE_MS = 6 * 60 * 60 * 1000;
 const OFFICIAL_CHALLENGE_RE = /cf-chl|challenge-platform|just a moment\.\.\.|attention required|_incapsula_resource|are you a robot|verify you are human|<title>\s*verifying|request unsuccessful|access denied/i;
+// Meetings on the official sites (14 Dec 2026, per Dinesh: "ella meetings check
+// pannunga per day 3 times ella sites use panni"). The same one GET per site
+// also looks for each of our meetings today and tomorrow (that site's country
+// and code) by name in the page -- no extra requests. "Not seen" can just mean
+// that page doesn't list it; runners, scratchings and times are read site by
+// site where a site allows it (Racing Post's racecards turn us away: 406).
+const OFFICIAL_BODY_MAX = 3 * 1000 * 1000;
+const OFFICIAL_NAME_ALIASES = { SYRACUSE: ['SIRACUSA'], GAVEA: ['GAVEA', 'HIPODROMO DA GAVEA'] };
+const OFFICIAL_NAME_SUFFIX_RE = /\s+(RACEWAY|RACECOURSE|RACE COURSE|PARK|DOWNS|STRAIGHT|SPORTING CLUB|RACE CLUB|TURF CLUB|JOCKEY CLUB)$/;
+const officialNorm = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/ı/g, 'i').toUpperCase().replace(/[^A-Z0-9]+/g, ' ').trim();
+function officialNameVariants(name) {
+  const raw = String(name || '');
+  const full = officialNorm(raw);
+  const out = new Set([full]);
+  const paren = raw.match(/\(([^)]+)\)/);
+  if (paren) { out.add(officialNorm(paren[1])); out.add(officialNorm(raw.replace(/\([^)]*\)/g, ' '))); }
+  if (raw.includes('-')) raw.split('-').forEach((p) => out.add(officialNorm(p)));
+  for (const v of [...out]) {
+    out.add(v.replace(/^(Q\d|THE)\s+/, ''));
+    out.add(v.replace(OFFICIAL_NAME_SUFFIX_RE, ''));
+    v.split(/\s+AT\s+/).forEach((p) => out.add(p));
+  }
+  (OFFICIAL_NAME_ALIASES[full] || []).forEach((a) => out.add(a));
+  return [...out].filter((v) => v && (v === full || v.length >= 4));
+}
+// Our meetings today and tomorrow, per "discipline|country".
+async function officialWantedMeetings() {
+  const today = todayStr();
+  const want = {};
+  for (const date of [today, shiftDateStr(today, 1)]) {
+    let docs = [];
+    try { docs = await fetchRaceDocs(date, false); } catch (err) { continue; }
+    const seen = new Set();
+    for (const d of docs) {
+      const name = d.rCourseDisplayName;
+      if (!name || !d.rDiscipline || !d.rCountry) continue;
+      const k = `${d.rDiscipline}|${d.rCountry}`;
+      const mk = `${k}|${date}|${name}`;
+      if (seen.has(mk)) continue;
+      seen.add(mk);
+      (want[k] = want[k] || []).push({ name, date });
+    }
+  }
+  return want;
+}
+function officialMatchMeetings(url, hay, want) {
+  const keys = [...new Set(OFFICIAL_SITES.filter((s) => s.url === url).map((s) => `${s.discipline}|${s.country}`))];
+  const items = [];
+  for (const k of keys) {
+    for (const m of want[k] || []) {
+      items.push({ k, name: m.name, date: m.date, found: officialNameVariants(m.name).some((v) => hay.includes(` ${v} `)) });
+    }
+  }
+  return { at: new Date().toISOString(), items };
+}
 let officialState = { byUrl: {}, off: {}, lastRunAt: null };
 try {
   if (fs.existsSync(OFFICIAL_STATE_PATH)) officialState = { ...officialState, ...JSON.parse(fs.readFileSync(OFFICIAL_STATE_PATH, 'utf8')) };
@@ -4383,16 +4439,18 @@ async function checkOfficialSite(url) {
   const timer = setTimeout(() => ctrl.abort(), OFFICIAL_TIMEOUT_MS);
   try {
     const res = await fetch(url, { redirect: 'follow', signal: ctrl.signal, headers: { 'User-Agent': 'Mozilla/5.0 (compatible; RaceDayDashboard/1.0)', Accept: 'text/html,application/xhtml+xml,*/*;q=0.8' } });
-    const body = (await res.text()).slice(0, 300000);
+    const fullBody = (await res.text()).slice(0, OFFICIAL_BODY_MAX);
+    const body = fullBody.slice(0, 300000);
     const ms = Date.now() - startedAt;
     const title = ((body.match(/<title[^>]*>([^<]{1,160})/i) || [])[1] || '').replace(/\s+/g, ' ').trim();
     // A bot check is a short page; a normal page can mention "captcha" in a form.
     const challenge = body.length < 40000 && OFFICIAL_CHALLENGE_RE.test(body);
-    if ([401, 403, 429].includes(res.status) || challenge) {
+    // 406: a firewall turning automated requests away (Racing Post racecards, 14 Dec 2026).
+    if ([401, 403, 406, 429].includes(res.status) || challenge) {
       return { status: 'blocked', httpStatus: res.status, ms, title, error: challenge ? 'Bot check page' : `HTTP ${res.status}`, blockedUntil: Date.now() + OFFICIAL_BLOCK_PAUSE_MS };
     }
     if (!res.ok) return { status: 'error', httpStatus: res.status, ms, title, error: `HTTP ${res.status}` };
-    return { status: 'ok', httpStatus: res.status, ms, title, finalUrl: res.url !== url ? res.url : undefined };
+    return { status: 'ok', httpStatus: res.status, ms, title, finalUrl: res.url !== url ? res.url : undefined, hay: ` ${officialNorm(fullBody)} ` };
   } catch (err) {
     const why = err.name === 'AbortError' ? `No answer in ${OFFICIAL_TIMEOUT_MS / 1000} s` : ((err.cause && (err.cause.code || err.cause.message)) || err.message);
     return { status: 'error', ms: Date.now() - startedAt, error: why };
@@ -4405,6 +4463,7 @@ async function runOfficialSitesCheck(only) {
   officialRunning = true;
   try {
     const urls = only ? [only] : siteUrls();
+    const want = await officialWantedMeetings().catch(() => ({}));
     let first = true;
     for (const url of urls) {
       if (officialState.off[url]) continue;
@@ -4412,7 +4471,8 @@ async function runOfficialSitesCheck(only) {
       if (!only && prev && prev.blockedUntil && prev.blockedUntil > Date.now()) continue;
       if (!first) await new Promise((r) => setTimeout(r, OFFICIAL_GAP_MS));
       first = false;
-      officialState.byUrl[url] = { ...(await checkOfficialSite(url)), at: new Date().toISOString() };
+      const { hay, ...result } = await checkOfficialSite(url);
+      officialState.byUrl[url] = { ...result, at: new Date().toISOString(), ...(hay ? { meet: officialMatchMeetings(url, hay, want) } : {}) };
     }
     if (!only) officialState.lastRunAt = new Date().toISOString();
     saveOfficialState();
@@ -4428,9 +4488,27 @@ function officialSummary() {
   const urls = siteUrls();
   const on = urls.filter((u) => !officialState.off[u]);
   const st = (u) => (officialState.byUrl[u] || {}).status;
-  return { total: urls.length, on: on.length, ok: on.filter((u) => st(u) === 'ok').length, blocked: on.filter((u) => st(u) === 'blocked').length, error: on.filter((u) => st(u) === 'error').length };
+  // A meeting counts once, seen if any reachable site shows it.
+  const meets = new Map();
+  for (const u of on) {
+    const m = (officialState.byUrl[u] || {}).meet;
+    if (!m || st(u) !== 'ok') continue;
+    for (const it of m.items) {
+      const key = `${it.k}|${it.date}|${it.name}`;
+      meets.set(key, meets.get(key) || it.found);
+    }
+  }
+  const meetSeen = [...meets.values()].filter(Boolean).length;
+  return { total: urls.length, on: on.length, ok: on.filter((u) => st(u) === 'ok').length, blocked: on.filter((u) => st(u) === 'blocked').length, error: on.filter((u) => st(u) === 'error').length, meetChecked: meets.size, meetSeen };
 }
 
+function officialRowMeet(s) {
+  const ck = officialState.byUrl[s.url];
+  if (!ck || !ck.meet) return null;
+  const k = `${s.discipline}|${s.country}`;
+  const items = ck.meet.items.filter((it) => it.k === k);
+  return { at: ck.meet.at, wanted: items.length, found: items.filter((it) => it.found).length, missing: items.filter((it) => !it.found).map((it) => ({ name: it.name, date: it.date })) };
+}
 app.get('/api/admin/official-sites', requirePermission('health'), async (req, res) => {
   try {
     // How many of today's meetings each country + code has here.
@@ -4453,9 +4531,10 @@ app.get('/api/admin/official-sites', requirePermission('health'), async (req, re
         ...s, check: officialState.byUrl[s.url] || null, off: Boolean(officialState.off[s.url]),
         offBy: officialState.off[s.url] ? officialState.off[s.url].by : null,
         meetingsToday: meetingsToday[`${s.discipline}|${s.country}`] || 0,
+        meet: officialRowMeet(s),
         sharedWith: byUrl[s.url].filter((x) => x !== `${s.countryName} ${s.discipline}`),
       })),
-      noSite: OFFICIAL_NO_SITE, summary: officialSummary(), lastRunAt: officialState.lastRunAt, running: officialRunning,
+      noSite: OFFICIAL_NO_SITE, summary: officialSummary(), lastRunAt: officialState.lastRunAt, running: officialRunning, today: todayStr(),
       jobOn: jobOn('official-sites'), canSwitch: isMasterAdmin(req),
     });
   } catch (err) {
