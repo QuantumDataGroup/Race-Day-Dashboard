@@ -1,8 +1,8 @@
 /**
  * Official racing sites per country and code (8 Dec 2026, per Dinesh's list).
  *
- * System Health > Official sites lists them. Each enabled site is opened once
- * an hour (one request, a few seconds apart, see server.js
+ * System Health > Official sites lists them. Each enabled site is opened 3
+ * times a day, every 8 h (one request, a few seconds apart, see server.js
  * runOfficialSitesCheck) to see that it can be reached; a site that answers
  * "blocked" (403 / 429 / a bot challenge) is left alone for 6 hours, and an
  * admin can turn any site off. Reading race data from a site (fields,

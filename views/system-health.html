@@ -190,7 +190,7 @@
       }).join('');
       document.getElementById('osNote').innerHTML = esc(sum.ok + ' of ' + sum.on + ' sites reachable' + (sum.blocked ? ' · ' + sum.blocked + ' blocked' : '') + (sum.error ? ' · ' + sum.error + ' not answering' : '') + (sum.total - sum.on ? ' · ' + (sum.total - sum.on) + ' off' : '')) +
         (osData.lastRunAt ? ' · last full check ' + localTimes(osData.lastRunAt) : ' · not checked yet') + (osData.jobOn ? '' : ' · <b>the job is off</b>') +
-        '<br>Each site is opened once an hour (one request, a few seconds apart). A blocked site is left alone for 6 hours; turn a site off to stop checking it. Reading race data from each site is added site by site.';
+        '<br>Each site is opened 3 times a day, every 8 hours (one request, a few seconds apart). A blocked site is left alone for 6 hours; turn a site off to stop checking it. Reading race data from each site is added site by site.';
       document.getElementById('osBody').innerHTML = osData.sites.filter(function (s) { return !osCode || s.discipline === osCode; }).map(function (s) {
         var st = osStatus(s);
         var ck = s.check || {};
