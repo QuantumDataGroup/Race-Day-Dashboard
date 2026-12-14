@@ -1528,3 +1528,7 @@ html.is-app .install-app-btn { display: none; }
 .os-table a { color: var(--adm-info); text-decoration: none; }
 .os-table a i { font-size: 10px; }
 .os-sub { font-size: 11px; color: var(--muted); margin-top: 2px; }
+.os-meet { font-weight: 600; white-space: nowrap; }
+.os-meet-ok { color: var(--adm-ok); }
+.os-meet-warn { color: var(--adm-dl); }
+.os-meet-bad { color: var(--adm-warn); }
