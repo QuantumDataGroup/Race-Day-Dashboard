@@ -685,7 +685,7 @@ popup keeps the grid's copy and shows each as a line (`integrityLinesHtml`). The
   official racing sites per country and code. Each address is opened 3 times a day, every 8 h (one GET, 3 s
   apart); 401/403/406/429 or a bot-check page = Blocked, left alone 6 h (never try to get past a bot
   check). The master admin turns a site off / on (`official-sites-state.json`). Reading race data
-  from each site is added site by site (LeTROT below).
+  from each site is added site by site (LeTROT, France Galop below).
   The same GET also looks for our meetings today + tomorrow by name on the page (System Health column
   "Our meetings seen on site"; "not seen" can mean that page doesn't list it).
 - **LeTROT data check** (`letrot.js`, 14 Dec 2026): our FR harness races today + tomorrow, with the
@@ -696,6 +696,15 @@ popup keeps the grid's copy and shows each as a line (`integrityLinesHtml`). The
   `runnerCheckEntryFor`), race times feed the time mismatch check (FR isn't in
   TIME_CHECK_COUNTRIES). Saved in `official-races-state.json`; the System Health sites list shows the
   last run. Blocked answer = stop and leave the site 6 h.
+- **France Galop data check** (`france-galop.js`, 14 Dec 2026): robots.txt shuts the meeting and race
+  pages (`/en/racing/meeting/...`, `/en/course/...`) and allows only the day lists, so this checks
+  meetings and race counts, not runners. Our FR gallop meetings today + tomorrow against
+  `/en/racing/today` and `/tomorrow` (2 GETs, with the official sites check). Our meeting not on the
+  list = "not on the site"; races they have and we don't go on our last race as "Race missing"
+  (France Galop has it) via `missingNos` in `official-races-state.json`, only when all our race
+  numbers fit inside their count. French meetings on the list that we don't have are listed on System
+  Health. The card's "Time" is not the first race (30 min ahead), so it isn't used; foreign meetings
+  on the list show only PMU races, so they aren't compared.
 
 ### Metropolitan meetings (Racing Australia, 6 Nov 2026)
 A "METROPOLITAN" label under the meeting name on the grid and in the race popup

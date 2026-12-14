@@ -783,7 +783,8 @@ function buildSchedule(docs, dateStr) {
     for (const n of raceNos) {
       const race = races[n];
       if (!race || !race.sourceMissingRaces || !race.sourceMissingRaces.length || race.status === 'abandoned') continue;
-      const extraNos = race.sourceMissingRaces.filter((k) => !missingRaceNos.includes(k));
+      // (not one we have by now: an official site's count is read every 8 h)
+      const extraNos = race.sourceMissingRaces.filter((k) => !missingRaceNos.includes(k) && !races[k]);
       if (!extraNos.length) continue;
       race.missingRaceNos = [...new Set([...(race.missingRaceNos || []), ...extraNos])].sort((a, b) => a - b);
       race.missingRaceSource = race.sourceMissingFrom;
