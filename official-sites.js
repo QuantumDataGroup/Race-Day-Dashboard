@@ -50,7 +50,7 @@ const SITES = [
   ['T', 'NED', 'Netherlands', 'NDR', 'https://ndr.nl/selectieproeven/'],
   ['T', 'ARE', 'United Arab Emirates', 'Emirates Racing', 'https://emiratesracing.com/'],
   ['T', 'HK', 'Hong Kong', 'Hong Kong Jockey Club', 'https://www.hkjc.com/english/racing/siresearch.asp'],
-  ['T', 'FR', 'France', 'France Galop', 'https://www.france-galop.com/en', { dataCheck: 'Meetings and race counts, today and tomorrow (france-galop.js) -- its robots.txt shuts meeting and race pages, so no runners' }],
+  ['T', 'FR', 'France', 'France Galop', 'https://www.france-galop.com/en'],
   ['T', 'IND', 'India', 'IndiaRace', 'https://www.indiarace.com/'],
   ['T', 'IND', 'India', 'Bangalore Races', 'https://www.bangaloreraces.com/'],
   ['T', 'IND', 'India', 'Hyderabad Races', 'https://www.hydraces.com/'],
@@ -60,7 +60,7 @@ const SITES = [
   // Harness
   ['H', 'AUS', 'Australia', 'Harness Racing Australia', 'https://www.harness.org.au/'],
   ['H', 'NZ', 'New Zealand', 'Harness Racing New Zealand', 'https://www.hrnz.co.nz/'],
-  ['H', 'FR', 'France', 'LeTROT', 'https://www.letrot.com/', { dataCheck: 'Runners, non-partants (scratchings), drivers and race times, every meeting we have (letrot.js)' }],
+  ['H', 'FR', 'France', 'LeTROT', 'https://www.letrot.com/'],
   ['H', 'DEN', 'Denmark', 'Paris Turf', 'https://www.paris-turf.com/'],
   ['H', 'DEN', 'Denmark', 'Swedish Horse Racing', 'https://www.swedishhorseracing.com/races#/calendar/2022-06-29'],
   ['H', 'BEL', 'Belgium', 'Belgium Horse Racing', 'https://belgiumhorseracing.be/'],
