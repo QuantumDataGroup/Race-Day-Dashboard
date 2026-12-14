@@ -685,26 +685,15 @@ popup keeps the grid's copy and shows each as a line (`integrityLinesHtml`). The
   official racing sites per country and code. Each address is opened 3 times a day, every 8 h (one GET, 3 s
   apart); 401/403/406/429 or a bot-check page = Blocked, left alone 6 h (never try to get past a bot
   check). The master admin turns a site off / on (`official-sites-state.json`). Reading race data
-  from each site is added site by site (LeTROT, France Galop below).
+  from each site is still to be added site by site, only where the site's terms of use allow it
+  (read them first, not just robots.txt).
   The same GET also looks for our meetings today + tomorrow by name on the page (System Health column
   "Our meetings seen on site"; "not seen" can mean that page doesn't list it).
-- **LeTROT data check** (`letrot.js`, 14 Dec 2026): our FR harness races today + tomorrow, with the
-  official sites check (every 8 h, same job switch and site on/off). One GET for the day list
-  (`/courses/aujourd-hui`, `/courses/demain`, Vue prop `:program`), one per meeting we have
-  (`/courses/programme/<date>/<id>`, `:current-meeting` with every runner: number, name, driver,
-  `nonPartant`). Runners go through `compareRunners` (shown as runner issues, merged with RAS/Neds by
-  `runnerCheckEntryFor`), race times feed the time mismatch check (FR isn't in
-  TIME_CHECK_COUNTRIES). Saved in `official-races-state.json`; the System Health sites list shows the
-  last run. Blocked answer = stop and leave the site 6 h.
-- **France Galop data check** (`france-galop.js`, 14 Dec 2026): robots.txt shuts the meeting and race
-  pages (`/en/racing/meeting/...`, `/en/course/...`) and allows only the day lists, so this checks
-  meetings and race counts, not runners. Our FR gallop meetings today + tomorrow against
-  `/en/racing/today` and `/tomorrow` (2 GETs, with the official sites check). Our meeting not on the
-  list = "not on the site"; races they have and we don't go on our last race as "Race missing"
-  (France Galop has it) via `missingNos` in `official-races-state.json`, only when all our race
-  numbers fit inside their count. French meetings on the list that we don't have are listed on System
-  Health. The card's "Time" is not the first race (30 min ahead), so it isn't used; foreign meetings
-  on the list show only PMU races, so they aren't compared.
+- **LeTROT / France Galop data checks: taken out** (14 Dec 2026). Both sites' terms forbid it:
+  LeTROT's CGU allow personal, private use only (no professional use, even inside a company);
+  France Galop's Terms forbid extracting or reusing any part of its databases without written
+  permission. USTA says "personal, non-commercial use only", so it was not built. Bring them back
+  only with written permission (the code is in git: 7c974c1, 90cfc54).
 
 ### Metropolitan meetings (Racing Australia, 6 Nov 2026)
 A "METROPOLITAN" label under the meeting name on the grid and in the race popup
