@@ -685,7 +685,17 @@ popup keeps the grid's copy and shows each as a line (`integrityLinesHtml`). The
   official racing sites per country and code. Each address is opened 3 times a day, every 8 h (one GET, 3 s
   apart); 401/403/406/429 or a bot-check page = Blocked, left alone 6 h (never try to get past a bot
   check). The master admin turns a site off / on (`official-sites-state.json`). Reading race data
-  from each site is still to be added site by site.
+  from each site is added site by site (LeTROT below).
+  The same GET also looks for our meetings today + tomorrow by name on the page (System Health column
+  "Our meetings seen on site"; "not seen" can mean that page doesn't list it).
+- **LeTROT data check** (`letrot.js`, 14 Dec 2026): our FR harness races today + tomorrow, with the
+  official sites check (every 8 h, same job switch and site on/off). One GET for the day list
+  (`/courses/aujourd-hui`, `/courses/demain`, Vue prop `:program`), one per meeting we have
+  (`/courses/programme/<date>/<id>`, `:current-meeting` with every runner: number, name, driver,
+  `nonPartant`). Runners go through `compareRunners` (shown as runner issues, merged with RAS/Neds by
+  `runnerCheckEntryFor`), race times feed the time mismatch check (FR isn't in
+  TIME_CHECK_COUNTRIES). Saved in `official-races-state.json`; the System Health sites list shows the
+  last run. Blocked answer = stop and leave the site 6 h.
 
 ### Metropolitan meetings (Racing Australia, 6 Nov 2026)
 A "METROPOLITAN" label under the meeting name on the grid and in the race popup
