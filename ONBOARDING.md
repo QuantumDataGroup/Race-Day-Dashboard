@@ -813,8 +813,8 @@ activity log, Data Changes, and both Missing Data lists. A page calls
 
 ### Weekly report (`reports.js`, 14 Oct 2026)
 Every Monday 8:00 AM Sri Lanka time, last week's (Mon–Sun) data-quality
-report goes to the ClickUp Chat channel **"Weekly data report"**
-(`2kz0m0zv-12556`, `CLICKUP_REPORT_CHANNEL_ID` overrides, `off` stops it) as
+report goes to the ClickUp Chat channel **"Weakly Reports"**
+(`2kz0m0zv-13796`, from 16 Dec 2026; "Weekly data report" `2kz0m0zv-12556` before, `CLICKUP_REPORT_CHANNEL_ID` overrides, `off` stops it) as
 the headline numbers plus a link to the PDF (pdfkit): data quality %, races,
 issues found / fixed / average fix time, races that ran with an issue still
 open, by type, by country, who marked issues fixed, tickets, and a day-by-day
