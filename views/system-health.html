@@ -176,11 +176,11 @@
     });
     // --- Official sites list (8 Dec 2026, per Dinesh) ---
     var CODE_NAME = { T: 'Thoroughbred', H: 'Harness', G: 'Greyhound' };
-    var OS_LABEL = { ok: 'OK', blocked: 'Blocked', error: 'No answer', off: 'Off', none: 'Not checked' };
-    var OS_CLASS = { ok: 'ok', blocked: 'bad', error: 'warn', off: 'off', none: 'off' };
+    var OS_LABEL = { ok: 'OK', blocked: 'Blocked', error: 'No answer', off: 'Off', none: 'Not checked', link: 'Link only' };
+    var OS_CLASS = { ok: 'ok', blocked: 'bad', error: 'warn', off: 'off', none: 'off', link: 'off' };
     var osData = null;
     var osCode = '';
-    function osStatus(s) { return s.off ? 'off' : (s.check ? s.check.status : 'none'); }
+    function osStatus(s) { return s.linkOnly ? 'link' : s.off ? 'off' : (s.check ? s.check.status : 'none'); }
     // Our meetings today + tomorrow seen by name on the site's page (14 Dec 2026).
     function osMeetHtml(s) {
       var m = s.meet;
@@ -205,7 +205,7 @@
         var st = osStatus(s);
         var ck = s.check || {};
         var detail = st === 'ok' ? (ck.ms != null ? Math.round(ck.ms / 100) / 10 + ' s' : '') : (ck.error || '');
-        var sw = osData.canSwitch
+        var sw = osData.canSwitch && !s.linkOnly
           ? '<button type="button" class="sh-switch' + (s.off ? ' is-off' : '') + '" data-os-url="' + esc(s.url) + '" data-on="' + (s.off ? '1' : '0') + '" data-name="' + esc(s.name) + '"><i class="fa-solid fa-power-off"></i> ' + (s.off ? 'Turn on' : 'Turn off') + '</button>'
           : '';
         return '<tr><td>' + CODE_NAME[s.discipline] + '</td><td>' + esc(s.countryName) + '</td>' +

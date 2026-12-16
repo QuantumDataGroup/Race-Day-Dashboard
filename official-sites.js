@@ -12,6 +12,11 @@
  * `country` uses our race docs' rCountry codes (ARE = UAE, MUS = Mauritius,
  * SAF = South Africa, SPA = Spain, ITY = Italy ...), so the page can show how
  * many of today's meetings each site covers.
+ *
+ * `linkOnly` (16 Dec 2026, per Dinesh: "HRI link-aa mattum list-la podunga"):
+ * shown in the list as a link only, never opened by the dashboard -- the site's
+ * terms forbid automated reading (Horse Racing Ireland: no "systematic or
+ * automated data collection" without written consent; ask before changing).
  */
 const SITES = [
   // Thoroughbred
@@ -48,6 +53,7 @@ const SITES = [
   ['T', 'HUN', 'Hungary', 'Kincsem Park', 'https://mla.kincsempark.hu/results/trotting/2025-02-08', { note: 'The URL in the list is a trotting results page' }],
   ['T', 'MOR', 'Morocco', 'SOREC Galop', 'https://www.sorec-galop.ma/pages/course_a_venir/calendrier_course.jsf?fctID=2nQEdyraO2Bg%3D', { note: 'The URL in the list was split over two lines; joined as given' }],
   ['T', 'NED', 'Netherlands', 'NDR', 'https://ndr.nl/selectieproeven/'],
+  ['T', 'IRE', 'Ireland', 'Horse Racing Ireland', 'https://www.hri.ie/', { linkOnly: true, note: 'Link only: its terms forbid automated reading without written consent, so the dashboard never opens it' }],
   ['T', 'ARE', 'United Arab Emirates', 'Emirates Racing', 'https://emiratesracing.com/'],
   ['T', 'HK', 'Hong Kong', 'Hong Kong Jockey Club', 'https://www.hkjc.com/english/racing/siresearch.asp'],
   ['T', 'FR', 'France', 'France Galop', 'https://www.france-galop.com/en'],
@@ -87,11 +93,12 @@ const SITES = [
 
 // Countries in the list with no site given for that code.
 const NO_SITE = {
-  T: ['Australia (NSW)', 'Australia (QLD)', 'Australia (WA)', 'Austria', 'Ireland', 'Peru', 'Panama', 'Mexico'],
+  T: ['Australia (NSW)', 'Australia (QLD)', 'Australia (WA)', 'Austria', 'Peru', 'Panama', 'Mexico'],
   H: ['Austria', 'Malta'],
 };
 
 // One check per address: several rows can share one (AMR Channel, Equibase ...).
-const siteUrls = () => [...new Set(SITES.map((s) => s.url))];
+// Link-only rows are never checked.
+const siteUrls = () => [...new Set(SITES.filter((s) => !s.linkOnly).map((s) => s.url))];
 
 module.exports = { SITES, NO_SITE, siteUrls };
