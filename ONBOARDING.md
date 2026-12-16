@@ -699,6 +699,9 @@ popup keeps the grid's copy and shows each as a line (`integrityLinesHtml`). The
   (read them first, not just robots.txt).
   The same GET also looks for our meetings today + tomorrow by name on the page (System Health column
   "Our meetings seen on site"; "not seen" can mean that page doesn't list it).
+  A row with `linkOnly: true` (Horse Racing Ireland, 16 Dec 2026) is shown as a link and never
+  opened: its terms forbid automated reading without written consent. Sporting Life's terms forbid
+  scraping too, so it isn't in the list.
 - **LeTROT / France Galop data checks: taken out** (14 Dec 2026). Both sites' terms forbid it:
   LeTROT's CGU allow personal, private use only (no professional use, even inside a company);
   France Galop's Terms forbid extracting or reusing any part of its databases without written
