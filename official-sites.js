@@ -3,7 +3,8 @@
  *
  * System Health > Official sites lists them. Each enabled site is opened 3
  * times a day, every 8 h (one request, a few seconds apart, see server.js
- * runOfficialSitesCheck) to see that it can be reached; a site that answers
+ * runOfficialSitesCheck) to see that it can be reached (nothing is read from
+ * its page); a site that answers
  * "blocked" (403 / 429 / a bot challenge) is left alone for 6 hours, and an
  * admin can turn any site off. Reading race data from a site (fields,
  * scratchings, times) is added site by site -- `dataCheck` says what is
@@ -97,8 +98,36 @@ const NO_SITE = {
   H: ['Austria', 'Malta'],
 };
 
+// Addresses that start turned off (16 Dec 2026, per Dinesh: "Check panna mudiyada
+// site ella off-la vainga"): the ones that were blocked or didn't answer on the
+// 16 Dec run. The master admin can turn any of them on (System Health), and a
+// site's own on / off choice is kept.
+const DEFAULT_OFF = new Set([
+  'https://www.racingaustralia.horse/',
+  'https://loveracing.nz/Home.aspx',
+  'https://www.selangorturfclub.com/events-calendar/',
+  'https://qrec.gov.qa/racing/race-calendar/',
+  'https://bhra.gov.bh/category/season-calendar',
+  'http://www.goldcircle.co.za/racing/south-african-horse-racing-calender/',
+  'https://www.tjk.org/EN/YarisSever/Info/Page/GunlukYarisProgrami',
+  'https://www.jbis.jp/',
+  'https://www2.keiba.go.jp/KeibaWeb/TodayRaceInfo/TodayRaceInfoTop',
+  'https://www.german-racing.com/',
+  'https://www.studbook.org.ar/reuniones',
+  'https://www.equibase.com/static/entry/index.html?SAP=TN',
+  'https://www.mtcjockeyclub.com/',
+  'https://www.sorec-galop.ma/pages/course_a_venir/calendrier_course.jsf?fctID=2nQEdyraO2Bg%3D',
+  'https://www.harness.org.au/',
+  'https://www.paris-turf.com/',
+  'https://sportapp.travsport.se/start',
+  'https://www.hvtonline.de/',
+  'https://www.thedogs.com.au/racing/',
+  'https://www.grnz.co.nz/catch-the-action/fields.aspx',
+  'https://www.grireland.ie/racing/upcoming-race-cards/',
+]);
+
 // One check per address: several rows can share one (AMR Channel, Equibase ...).
 // Link-only rows are never checked.
 const siteUrls = () => [...new Set(SITES.filter((s) => !s.linkOnly).map((s) => s.url))];
 
-module.exports = { SITES, NO_SITE, siteUrls };
+module.exports = { SITES, NO_SITE, siteUrls, DEFAULT_OFF };
