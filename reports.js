@@ -3,7 +3,7 @@
  *
  * Every day at 8:00 AM Sri Lanka time a report for the day before, and on
  * Mondays one for the last week (Mon-Sun), go to the ClickUp Chat channel
- * "Weekly data report" with a link to the PDF (no ClickUp task since 27 Oct
+ * "Weakly Reports" with a link to the PDF (no ClickUp task since 27 Oct
  * 2026, per Dinesh).
  * The numbers come from issue-tracker.js's history (issues found, fixed,
  * fix time, who marked them fixed, races that ran with an issue still open)
@@ -306,7 +306,7 @@ function createReports({ issueTracker, clickup, issueLabels = {}, timezone = 'As
 
   // No ClickUp task any more (27 Oct 2026, per Dinesh: "Weekly Report a
   // ticket open panna wena, ada inda chatla podunga"): the report goes to the
-  // "Weekly data report" Chat channel only. ClickUp Chat can't carry a file,
+  // "Weakly Reports" Chat channel only. ClickUp Chat can't carry a file,
   // so the PDF is kept in the data folder (reports/, the newest 26) and the
   // message links to it on the dashboard (admins, /reports/<file>).
   async function send(kind, period) {
