@@ -64,6 +64,35 @@ function createReports({ issueTracker, clickup, issueLabels = {}, timezone = 'As
   }
   const label = (code) => issueLabels[code] || code;
 
+  // The Detail column of "ran with an issue" in plain words (16 Dec 2026, per
+  // Dinesh: "Detail column details clear ha illa"). The tracker keeps the
+  // dashboard's own wording ("Scratching Not Updated (Vip Regius)", "Missing
+  // Jockey (5)"), which repeats the Issue column and hides what it is about.
+  // Anything not recognised is shown as it is, minus a repeated issue name.
+  const plural = (n, one, many) => `${n} ${Number(n) === 1 ? one : many}`;
+  function plainDetail(code, detail) {
+    const d = String(detail || '').trim();
+    let m;
+    if (/^Missing Video$/i.test(d)) return 'No video file for this race';
+    if ((m = d.match(/^Scratching Not Updated \((.+)\)$/i))) return `Scratched at the source, still running here: ${m[1]}`;
+    if ((m = d.match(/^Missing Jockey \((\d+)\)$/i))) return `${plural(m[1], 'runner has', 'runners have')} no jockey`;
+    if ((m = d.match(/^Missing Trainer \((\d+)\)$/i))) return `${plural(m[1], 'runner has', 'runners have')} no trainer`;
+    if ((m = d.match(/^Duplicate Jockey \((\d+)\)$/i))) return `${plural(m[1], 'jockey is', 'jockeys are')} on more than one runner`;
+    if ((m = d.match(/^Horse Age Issue \((\d+)\)$/i))) return `${plural(m[1], 'horse has', 'horses have')} a wrong or doubtful age`;
+    if ((m = d.match(/^Time mismatch \(ours (\S+), (.+?) (\S+), ([+-]?\d+) min\)$/i))) return `Our start time ${m[1]}, ${m[2]} says ${m[3]} (${String(m[4]).replace(/^[+-]/, '')} min apart; track local time)`;
+    if ((m = d.match(/^Runner comment problem \(says SCRATCHED but running: (.+)\)$/i))) return `Runner comment says SCRATCHED, but the horse is running: ${m[1]}`;
+    if ((m = d.match(/^Horse in two races on one day \((.+?) is also running in (.+)\)$/i))) return `${m[1]} is also running in ${m[2]} the same day`;
+    if ((m = d.match(/^Runner ID shared by two horses \((.+)\)$/i))) return `Same runner ID as another horse: ${m[1]}`;
+    if ((m = d.match(/^Horse name misspelt \((.+?)'s comment: (.+)\)$/i))) return `Comment says "${m[2]}", the horse is "${m[1]}"`;
+    // Unknown wording: drop a leading copy of the issue name.
+    const lab = String(label(code) || '').toLowerCase();
+    if (lab && d.toLowerCase().startsWith(lab)) {
+      const rest = d.slice(lab.length).trim().replace(/^\((.*)\)$/, '$1').trim();
+      return rest || '';
+    }
+    return d;
+  }
+
   async function ticketStats(from, to) {
     if (!clickup || !clickup.enabled) return null;
     try {
@@ -287,12 +316,17 @@ function createReports({ issueTracker, clickup, issueLabels = {}, timezone = 'As
       }
 
       section('Races that ran with an issue still open', `${r.missed.length} race issue${r.missed.length === 1 ? '' : 's'}`);
+      doc.font('Helvetica').fontSize(8).fillColor(C.muted).text('Date and jump time are Sri Lanka time. Times inside the Detail column are the track\'s local time.', L, y - 2, { width: CW });
+      y += 12;
       const missedCols = r.kind === 'daily'
         ? [{ h: 'Jump', w: 0.08 }, { h: 'Race', w: 0.27 }, { h: 'Type', w: 0.14 }, { h: 'Issue', w: 0.19 }, { h: 'Detail', w: 0.32 }]
-        : [{ h: 'Date', w: 0.11 }, { h: 'Jump', w: 0.07 }, { h: 'Race', w: 0.25 }, { h: 'Type', w: 0.14 }, { h: 'Issue', w: 0.17 }, { h: 'Detail', w: 0.26 }];
-      table(missedCols, r.missed.slice(0, 80).map((m) => {
-        const base = [localTime(m.startUtc), { t: `${m.meeting} R${m.rNo} (${m.country})`, bold: true }, DISCIPLINES[m.discipline] || m.discipline || '', label(m.code), m.detail];
-        return r.kind === 'daily' ? base : [shortDate(m.date), ...base];
+        : [{ h: 'Date', w: 0.115 }, { h: 'Jump', w: 0.07 }, { h: 'Race', w: 0.225 }, { h: 'Type', w: 0.14 }, { h: 'Issue', w: 0.16 }, { h: 'Detail', w: 0.29 }];
+      const missedSorted = [...r.missed].sort((a, b) => String(a.startUtc).localeCompare(String(b.startUtc)));
+      table(missedCols, missedSorted.slice(0, 80).map((m) => {
+        const base = [localTime(m.startUtc), { t: `${m.meeting} R${m.rNo} (${m.country})`, bold: true }, DISCIPLINES[m.discipline] || m.discipline || '', label(m.code), plainDetail(m.code, m.detail)];
+        // The date is the Sri Lanka date of the jump, so it agrees with the time beside it.
+        const slDate = Number.isFinite(Date.parse(m.startUtc || '')) ? localNow(new Date(m.startUtc)).date : m.date;
+        return r.kind === 'daily' ? base : [shortDate(slDate), ...base];
       }), { empty: 'Every issue was fixed before its race started.', fontSize: 8 });
       if (r.missed.length > 80) doc.font('Helvetica').fontSize(8).fillColor(C.muted).text(`+ ${r.missed.length - 80} more`, L, y - 8);
 
