@@ -697,8 +697,10 @@ popup keeps the grid's copy and shows each as a line (`integrityLinesHtml`). The
   check). The master admin turns a site off / on (`official-sites-state.json`). Reading race data
   from each site is still to be added site by site, only where the site's terms of use allow it
   (read them first, not just robots.txt).
-  The same GET also looks for our meetings today + tomorrow by name on the page (System Health column
-  "Our meetings seen on site"; "not seen" can mean that page doesn't list it).
+  The "meetings seen on site" name search (14 Dec 2026) was taken out on 16 Dec 2026 (per Dinesh): the
+  check only sees that a site answers, nothing is read from its page. The 21 addresses that were blocked
+  or didn't answer on the 16 Dec run start turned off (`DEFAULT_OFF` in official-sites.js; the master
+  admin's On is kept in `officialState.on`).
   A row with `linkOnly: true` (Horse Racing Ireland, 16 Dec 2026) is shown as a link and never
   opened: its terms forbid automated reading without written consent. Sporting Life's terms forbid
   scraping too, so it isn't in the list.
