@@ -63,11 +63,13 @@ const RESULTS_LATE_MIN = Number(process.env.RESULTS_LATE_MIN || 60);
 const RACE_GAP_EXEMPT = new Set(['FR', 'FRA', 'FRANCE']);
 // Every issue field of a schedule race, emptied -- what an abandoned race
 // gets (buildSchedule; schedule issues are dropped there too).
+// Runners check sire / dam lines (runners-check.js, 16 Dec 2026).
+const PEDIGREE_TEXT = /^(Sire|Dam) (Missing|Mismatched)/;
 const ABANDONED_QUIET = {
   missingJockeyCount: 0, duplicateJockeyCount: 0, tabIssueCount: 0, missingTrainerCount: 0, missingFormCount: 0,
   ageIssueCount: 0, missingRunnerCommentCount: 0, missingRaceComment: false, scratchedInComment: [], commentTabWrong: [],
   commentChecks: [], commentVersionIssues: [], missingVideo: false, missingSpeedMap: false, missingScratching: false,
-  missingScratchingNames: [], runnerMismatch: false, runnerMismatchCount: 0, runnerCheckLines: [], timeMismatch: null,
+  missingScratchingNames: [], runnerMismatch: false, runnerMismatchCount: 0, runnerPedigreeCount: 0, runnerCheckLines: [], timeMismatch: null,
   integrityChecks: [],
 };
 
@@ -434,7 +436,7 @@ function issueForRunner(runner, discipline, jockeyCountsMap, tabCountsMap, doc) 
   // Runner Missing / Mismatched (2 Oct 2026, per Dinesh) -- from the RAS
   // runner check, attached server-side by attachRunnersCheck, AUS + NZ.
   // Labelled (25 Oct 2026, per Dinesh): "Runner mismatched: Jockey Missing (Reserve 1)".
-  if (Array.isArray(runner.runnerCheckDiffs)) parts.push(...runner.runnerCheckDiffs.map((t) => `Runner mismatched: ${t}`));
+  if (Array.isArray(runner.runnerCheckDiffs)) parts.push(...runner.runnerCheckDiffs.map((t) => (PEDIGREE_TEXT.test(t) ? t : `Runner mismatched: ${t}`)));
   return parts.join(' | ');
 }
 
@@ -604,7 +606,10 @@ function buildSchedule(docs, dateStr) {
       // Runners check (server.js attachRunnersCheck): runners whose details
       // differ, plus race-level lines (a runner absent/scratched on one side).
       runnerMismatch: Boolean(doc.runnerMismatch),
-      runnerMismatchCount: (doc.runners || []).filter((r) => Array.isArray(r.runnerCheckDiffs) && !r.isScratched).length,
+      // Sire / dam flags (16 Dec 2026) counted on their own: they're the
+      // horse record, not the field, and stay out of the Re-scrape alerts.
+      runnerMismatchCount: (doc.runners || []).filter((r) => Array.isArray(r.runnerCheckDiffs) && !r.isScratched && r.runnerCheckDiffs.some((t) => !PEDIGREE_TEXT.test(t))).length,
+      runnerPedigreeCount: (doc.runners || []).filter((r) => Array.isArray(r.runnerCheckDiffs) && !r.isScratched && r.runnerCheckDiffs.some((t) => PEDIGREE_TEXT.test(t))).length,
       runnerCheckLines: Array.isArray(doc.runnerCheckLines) ? doc.runnerCheckLines : [],
       // Our time vs the RAS API's, a race not run yet (server.js applyTimeMismatch).
       timeMismatch: doc.timeMismatch || null,
@@ -639,7 +644,7 @@ function buildSchedule(docs, dateStr) {
       const {
         id, clock, startUtc, rClass, rPrizeMoney, sourceMissingRaces, sourceMissingFrom, sourceAbandoned, missingJockeyCount, pendingJockeyCount, duplicateJockeyCount, tabIssueCount,
         missingTrainerCount, missingFormCount, ageIssueCount, missingRunnerCommentCount, missingRaceComment, scratchedInComment, commentTabWrong, commentChecks, commentVersionIssues, status, resultString, isTrial, missingVideo, videoUrl, missingSpeedMap,
-        missingScratching, missingScratchingNames, runnerMismatch, runnerMismatchCount, runnerCheckLines, timeMismatch, integrityChecks,
+        missingScratching, missingScratchingNames, runnerMismatch, runnerMismatchCount, runnerPedigreeCount, runnerCheckLines, timeMismatch, integrityChecks,
       } = g.races.get(rNo);
 
       let gapMinutes = null;
@@ -711,6 +716,7 @@ function buildSchedule(docs, dateStr) {
             missingScratchingNames,
             runnerMismatch,
             runnerMismatchCount,
+            runnerPedigreeCount,
             runnerCheckLines,
             timeMismatch,
             integrityChecks,
@@ -1683,6 +1689,7 @@ function raceIssueList(race) {
   if (race.runnerMismatch) {
     const lines = [...(race.runnerCheckLines || [])];
     if (race.runnerMismatchCount) lines.push(`Runner Mismatched (${race.runnerMismatchCount} runner${race.runnerMismatchCount === 1 ? '' : 's'})`);
+    if (race.runnerPedigreeCount) lines.push(`Sire / Dam Mismatched (${race.runnerPedigreeCount} runner${race.runnerPedigreeCount === 1 ? '' : 's'})`);
     lines.forEach((line) => add('runner-mismatch', line));
   }
   if (race.missingResult) add('missing-results', `Results Missing (${race.missingResultText || 'no results yet'})`);
