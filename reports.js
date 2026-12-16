@@ -211,16 +211,29 @@ function createReports({ issueTracker, clickup, issueLabels = {}, timezone = 'As
           y += rowH + 10;
           return;
         }
+        // A cell that is too long for its column wraps onto more lines and the
+        // row grows to fit (16 Dec 2026: the Detail column ran over the next
+        // row in the weekly PDF). Very long text is cut at 140 characters.
+        const fs = opts.fontSize || 8.5;
+        const cellText = (cell) => {
+          const t = cell && typeof cell === 'object' ? cell.t : String(cell == null ? '' : cell);
+          return t.length > 140 ? t.slice(0, 139) + '…' : t;
+        };
+        const cellFont = (cell) => (cell && cell.bold ? 'Helvetica-Bold' : 'Helvetica');
         rows.forEach((row, ri) => {
-          if (y + rowH > 800) { doc.addPage(); y = 40; head(); }
-          if (ri % 2) doc.rect(L, y, CW, rowH).fill(C.mist);
+          let h = rowH;
+          cols.forEach((c, i) => {
+            doc.font(cellFont(row[i])).fontSize(fs);
+            h = Math.max(h, doc.heightOfString(cellText(row[i]), { width: c.w * CW - 12 }) + 10);
+          });
+          if (y + h > 800) { doc.addPage(); y = 40; head(); }
+          if (ri % 2) doc.rect(L, y, CW, h).fill(C.mist);
           cols.forEach((c, i) => {
             const cell = row[i];
-            const text = cell && typeof cell === 'object' ? cell.t : String(cell == null ? '' : cell);
-            doc.font(cell && cell.bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(8.5).fillColor((cell && cell.color) || C.ink)
-              .text(text, xs[i] + 6, y + 5, { width: c.w * CW - 12, align: c.align || 'left', lineBreak: false, ellipsis: true });
+            doc.font(cellFont(cell)).fontSize(fs).fillColor((cell && cell.color) || C.ink)
+              .text(cellText(cell), xs[i] + 6, y + 5, { width: c.w * CW - 12, align: c.align || 'left' });
           });
-          y += rowH;
+          y += h;
         });
         doc.moveTo(L, y).lineTo(R, y).lineWidth(0.5).strokeColor(C.line).stroke();
         y += 14;
@@ -275,12 +288,12 @@ function createReports({ issueTracker, clickup, issueLabels = {}, timezone = 'As
 
       section('Races that ran with an issue still open', `${r.missed.length} race issue${r.missed.length === 1 ? '' : 's'}`);
       const missedCols = r.kind === 'daily'
-        ? [{ h: 'Jump', w: 0.09 }, { h: 'Race', w: 0.27 }, { h: 'Type', w: 0.13 }, { h: 'Issue', w: 0.2 }, { h: 'Detail', w: 0.31 }]
-        : [{ h: 'Date', w: 0.13 }, { h: 'Jump', w: 0.08 }, { h: 'Race', w: 0.26 }, { h: 'Type', w: 0.12 }, { h: 'Issue', w: 0.18 }, { h: 'Detail', w: 0.23 }];
+        ? [{ h: 'Jump', w: 0.08 }, { h: 'Race', w: 0.27 }, { h: 'Type', w: 0.14 }, { h: 'Issue', w: 0.19 }, { h: 'Detail', w: 0.32 }]
+        : [{ h: 'Date', w: 0.11 }, { h: 'Jump', w: 0.07 }, { h: 'Race', w: 0.25 }, { h: 'Type', w: 0.14 }, { h: 'Issue', w: 0.17 }, { h: 'Detail', w: 0.26 }];
       table(missedCols, r.missed.slice(0, 80).map((m) => {
         const base = [localTime(m.startUtc), { t: `${m.meeting} R${m.rNo} (${m.country})`, bold: true }, DISCIPLINES[m.discipline] || m.discipline || '', label(m.code), m.detail];
         return r.kind === 'daily' ? base : [shortDate(m.date), ...base];
-      }), { empty: 'Every issue was fixed before its race started.' });
+      }), { empty: 'Every issue was fixed before its race started.', fontSize: 8 });
       if (r.missed.length > 80) doc.font('Helvetica').fontSize(8).fillColor(C.muted).text(`+ ${r.missed.length - 80} more`, L, y - 8);
 
       // Footer on every page.
