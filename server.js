@@ -1701,9 +1701,69 @@ async function loadRunnersCheckRaces(countries) {
     .project({
       rDate: 1, rCourseDisplayName: 1, rCountry: 1, rDiscipline: 1, rNo: 1, rScheduleTimeUTC: 1, resultString: 1,
       'runners.tabNo': 1, 'runners.horseName': 1, 'runners.isScratched': 1, 'runners.jockey': 1, 'runners.weight': 1, 'runners.bp': 1,
+      'runners.runnerId': 1,
     })
-    .toArray();
+    .toArray()
+    .then(async (races) => { await attachPedigrees(races); return races; });
 }
+
+// Sire / dam (16 Dec 2026, per Dinesh: "Dam and Sire also check pannunga"):
+// ours are on the horse record (horses.hSire / hDam, _id = the runner's
+// runnerId), not on the race. Read for every runners / jockey check (put on
+// each runner as sire / dam for compareRunners), and every
+// PEDIGREE_REFRESH_MS for the horses with an open sire / dam flag, so a fix
+// clears its flag within minutes (stillDiffers reads pedigreeOf). Sire / dam
+// flags stay out of the Re-scrape needed alerts (a horse record, not the race).
+const PEDIGREE_REFRESH_MS = 10 * 60 * 1000;
+const pedigreeCache = new Map();
+const pedigreeOf = (rid) => pedigreeCache.get(rid);
+async function readPedigrees(ids) {
+  const out = new Map();
+  const horses = (await getClient()).db().collection('horses');
+  for (let i = 0; i < ids.length; i += 5000) {
+    const rows = await horses.find({ _id: { $in: ids.slice(i, i + 5000) } }).project({ hSire: 1, hDam: 1 }).toArray();
+    for (const h of rows) out.set(h._id, { sire: String(h.hSire || '').trim(), dam: String(h.hDam || '').trim() });
+  }
+  return out;
+}
+async function attachPedigrees(races) {
+  const ids = [...new Set(races.flatMap((r) => (r.runners || []).map((x) => x.runnerId).filter(Boolean)))];
+  if (!ids.length) return;
+  let found;
+  try {
+    found = await readPedigrees(ids);
+  } catch (err) {
+    console.warn(`[race-dashboard] WARNING: could not read sires / dams: ${err.message} -- not compared this time`);
+    return;
+  }
+  for (const r of races) {
+    for (const x of r.runners || []) {
+      const p = found.get(x.runnerId);
+      if (p) { x.sire = p.sire; x.dam = p.dam; pedigreeCache.set(x.runnerId, p); }
+    }
+  }
+}
+// Keeps only the flagged horses in the cache, re-read.
+async function refreshFlaggedPedigrees() {
+  const flagged = new Map(); // runnerId -> race date
+  for (const e of Object.values(runnersCheckState.races || {})) {
+    for (const it of e.items || []) if ((it.field === 'sire' || it.field === 'dam') && it.rid) flagged.set(it.rid, e.date);
+  }
+  for (const id of [...pedigreeCache.keys()]) if (!flagged.has(id)) pedigreeCache.delete(id);
+  if (!flagged.size) return;
+  const found = await readPedigrees([...flagged.keys()]);
+  const changed = new Set();
+  for (const [id, p] of found) {
+    const old = pedigreeCache.get(id);
+    if (!old || old.sire !== p.sire || old.dam !== p.dam) { pedigreeCache.set(id, p); changed.add(flagged.get(id)); }
+  }
+  if (changed.size) for (const key of memoCache.keys()) if ([...changed].some((d) => key.startsWith(`docs|${d}|`)) || key.startsWith('race|')) memoCache.delete(key);
+}
+setTimeout(() => {
+  const tick = () => refreshFlaggedPedigrees().catch((err) => console.warn(`[race-dashboard] WARNING: sire / dam re-read failed: ${err.message}`));
+  tick();
+  setInterval(tick, PEDIGREE_REFRESH_MS);
+}, 45 * 1000);
 
 // One source's meeting lists for the given days, merged (a meeting can be
 // listed under the day before its local date on the RAS API). The same
@@ -2076,7 +2136,7 @@ function attachRunnersCheck(docs) {
   for (const doc of docs) {
     const entry = runnersCheckState.races[doc._id];
     if (!entry || !entry.items.length) continue;
-    const live = entry.items.filter((it) => stillDiffers(doc, it, entry.source) && !runnerIssueIgnored(doc._id, it));
+    const live = entry.items.filter((it) => stillDiffers(doc, it, entry.source, pedigreeOf) && !runnerIssueIgnored(doc._id, it));
     const items = WEIGHT_ISSUES_FOR_ALL ? live : live.filter((it) => it.field !== 'weight');
     doc.weightChecks = WEIGHT_ISSUES_FOR_ALL ? [] : live.filter((it) => it.field === 'weight').map((it) => {
       const r = (doc.runners || []).find((x) => x.tabNo === it.tab);
@@ -3999,7 +4059,7 @@ async function attachMeetingRunnerChecks(db, rows, dates) {
       const entry = runnersCheckState.races[race._id];
       if (!entry) continue;
       result.checked = true;
-      const items = entry.items.filter((it) => stillDiffers(race, it, entry.source) && !runnerIssueIgnored(race._id, it) && !(race.runners || []).some((x) => x.tabNo === it.tab && x.isScratched && !it.raceLevel));
+      const items = entry.items.filter((it) => stillDiffers(race, it, entry.source, pedigreeOf) && !runnerIssueIgnored(race._id, it) && !(race.runners || []).some((x) => x.tabNo === it.tab && x.isScratched && !it.raceLevel));
       if (!items.length) continue;
       result.races++;
       const one = { rNo: race.rNo, missing: 0, mismatched: 0, lines: [], url: entry.meeting ? raceUrl({ discipline: entry.discipline, country: entry.country, meeting: entry.meeting, date: entry.date, rNo: entry.rNo }) : null };
@@ -4118,7 +4178,7 @@ app.get('/api/missing-runners', requirePermission('missing'), async (req, res) =
     const races = [];
     for (const doc of docs) {
       const entry = state.races[doc._id];
-      const items = entry.items.filter((it) => stillDiffers(doc, it, entry.source) && !(!it.raceLevel && (doc.runners || []).some((x) => x.tabNo === it.tab && x.isScratched))
+      const items = entry.items.filter((it) => stillDiffers(doc, it, entry.source, pedigreeOf) && !(!it.raceLevel && (doc.runners || []).some((x) => x.tabNo === it.tab && x.isScratched))
         && (WEIGHT_ISSUES_FOR_ALL || it.field !== 'weight'));
       if (!items.length) continue;
       const horse = (tab) => ((doc.runners || []).find((x) => x.tabNo === tab) || {}).horseName || '';
@@ -6110,6 +6170,9 @@ async function buildRescrape(nowMs) {
     const byMeeting = new Map();
     for (const i of collectIssues(schedule)) {
       if (!RESCRAPE_CODES[i.code] || i.resulted || i.status === 'abandoned') continue;
+      // Sire / dam flags are the horse record, not the race (16 Dec 2026): left out.
+      const detail = i.code === 'runner-mismatch' ? String(i.detail || '').replace(/( · )?Sire \/ Dam Mismatched \([^)]*\)/, '').replace(/^ · /, '') : i.detail;
+      if (!detail && i.code === 'runner-mismatch') continue;
       const start = Date.parse(i.startUtc || '');
       if (Number.isFinite(start) && start < nowMs - 2 * 60 * 1000) continue; // already off
       if (issueTracker.statusOf(i.key).status === 'fixed') continue;
@@ -6120,7 +6183,7 @@ async function buildRescrape(nowMs) {
       }
       byMeeting.get(mk).changes.push({
         raceId: i.raceId, rNo: i.rNo, time: i.time || '', start: Number.isFinite(start) ? start : null, code: i.code,
-        what: RESCRAPE_CODES[i.code], detail: i.detail, firstSeen: dateStr === today ? issueTracker.firstSeen(dateStr, i.key) : null,
+        what: RESCRAPE_CODES[i.code], detail, firstSeen: dateStr === today ? issueTracker.firstSeen(dateStr, i.key) : null,
       });
     }
     for (const m of byMeeting.values()) {

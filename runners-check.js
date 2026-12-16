@@ -156,6 +156,9 @@ function parseNedsSiteRunners(html) {
       weight: r.Weight && r.Weight.Total ? Number(r.Weight.Total) : null,
       // Barrier (28 Oct 2026); 0 / blank = not drawn yet.
       barrier: Number(r.Barrier) > 0 ? Number(r.Barrier) : null,
+      // Sire and dam (16 Dec 2026), e.g. "SMART MISSILE (AUS)".
+      sire: fixMojibake(r.Sire || '').trim(),
+      dam: fixMojibake(r.Dam || '').trim(),
     }))
     .filter((r) => Number.isFinite(r.tab));
 }
@@ -205,6 +208,20 @@ function ourValue(dbRace, tab, field) {
   if (field === 'barrier') return Number(r.bp) > 0 ? String(r.bp) : '';
   return '';
 }
+
+// Sire / dam names (16 Dec 2026): compared without the country and case --
+// the Neds website's "SMART MISSILE (AUS)" is our "Smart Missile".
+const realPedigree = (s) => { const v = String(s || '').trim(); return /^(unknown|n\/?a|tba|tbc|-)?$/i.test(v) ? '' : v; };
+// Harness sources add the country without brackets ("PEAK DNK (AUS)" = our
+// "Peak") and our "The Gold Ace" is their "Gold Ace" (16 Dec 2026).
+const PEDIGREE_EXTRA_SUFFIX = new Set(['dnk', 'nor', 'den', 'fin', 'ned', 'bel', 'esp', 'ita', 'sui', 'aut', 'pol', 'irl']);
+function pedigreeKey(s) {
+  const t = horseKey(s).split(' ');
+  while (t.length > 1 && PEDIGREE_EXTRA_SUFFIX.has(t[t.length - 1])) t.pop();
+  if (t.length > 1 && t[0] === 'the') t.shift();
+  return t.join(' ');
+}
+const samePedigree = (a, b) => sameKey(pedigreeKey(a), pedigreeKey(b));
 
 // Weight (28 Oct 2026, per Dinesh: "Weight periya changes irunda modalla
 // enakku mattu warning podunga"): ours blank, or this many kg or more off
@@ -336,6 +353,19 @@ function compareRunners(dbRace, allSourceRunners, { fromNeds = false } = {}) {
         items.push({ tab: o.r.tabNo, field: 'weight', ours: ourValue(dbRace, o.r.tabNo, 'weight'), text: `Weight Mismatched (ours ${ourWeight} kg, source ${t.n.weight} kg)`, raceLevel: false, big: true });
       }
     }
+    // Sire and dam (16 Dec 2026, per Dinesh: "Dam and Sire also check
+    // pannunga"): ours come from the horse record (server.js puts them on the
+    // runner as sire / dam; left undefined when it couldn't read them, and
+    // then nothing is compared). rid: the horse, for stillDiffers.
+    for (const field of ['sire', 'dam']) {
+      const theirs = realPedigree(t.n[field]);
+      if (!theirs || o.r[field] === undefined) continue;
+      const ours = realPedigree(o.r[field]);
+      const label = field === 'sire' ? 'Sire' : 'Dam';
+      const base = { tab: o.r.tabNo, field, ours, theirs, rid: o.r.runnerId || null, raceLevel: false };
+      if (!ours) items.push({ ...base, text: `${label} Missing (${theirs})` });
+      else if (!samePedigree(ours, theirs)) items.push({ ...base, text: `${label} Mismatched (ours ${ours}, source ${theirs})` });
+    }
   }
   for (const t of unmatchedTheirs) add(null, 'present', `Runner Missing: ${t.n.name}`, true);
   if (!fromNeds) {
@@ -369,7 +399,10 @@ function countRunners(dbRace, sourceRunners) {
 }
 
 // Still a difference now? Only while our value is what it was at the check.
-function stillDiffers(dbRace, item, source) {
+// pedigreeOf(rid) -> { sire, dam } now in our horse records (server.js), or
+// undefined when not read since a restart -- a sire / dam flag then stays
+// until the next read.
+function stillDiffers(dbRace, item, source, pedigreeOf) {
   // Neds flags saved before 6 Oct 2026 that are no longer raised (see
   // compareRunners' fromNeds) -- hidden at once, no re-check needed.
   if (/^neds/.test(source || '')) {
@@ -386,6 +419,13 @@ function stillDiffers(dbRace, item, source) {
   // (e.g. the "AA" suffix and spacing, 8 Oct 2026) clears saved flags at
   // once instead of at the next check.
   const runners = realRunners(dbRace.runners, (x) => x.horseName);
+  if (item.field === 'sire' || item.field === 'dam') {
+    if (!runners.some((x) => x.tabNo === item.tab && !x.isScratched)) return false;
+    const now = item.rid && pedigreeOf ? pedigreeOf(item.rid) : undefined;
+    if (!now) return true;
+    const ours = realPedigree(now[item.field]);
+    return !ours || !samePedigree(ours, item.theirs);
+  }
   const named = /^Runner Mismatched \((.+)\)$/.exec(item.text || '');
   if (item.field === 'name' && named) {
     const ours = runners.find((x) => x.tabNo === item.tab);
