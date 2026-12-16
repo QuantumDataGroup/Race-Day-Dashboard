@@ -460,7 +460,17 @@ kept out of the runner issues and go to `MASTER_ADMINS` only (popup "Weight
 check · only you" box via `doc.weightChecks`, push via
 `dispatchWeightAlerts`, key `wt|raceId|tab|text`) until `WEIGHT_ISSUES=all`
 makes them normal runner issues for everyone (Dinesh: "na soldre apram
-ellarukku podunga"). A separate **jockey check** runs every
+ellarukku podunga"). **Sire / Dam** (16 Dec 2026, Dinesh: "Dam and Sire also check
+pannunga"): the Neds race page's `Sire` / `Dam` ("SMART MISSILE (AUS)") against our
+`horses.hSire` / `hDam` (`_id` = the runner's `runnerId`, read by `attachPedigrees` onto each
+runner as `sire` / `dam`; nothing is compared when it couldn't be read). Compared by
+`pedigreeKey` (no country, case, a leading "The", "DNK"-style suffixes). Items: **Sire / Dam
+Missing (name)**, **Sire / Dam Mismatched (ours …, source …)**, shown as a separate line
+"Sire / Dam Mismatched (n runners)" (`runnerPedigreeCount`), not as Runner Mismatched. They
+are the horse record, not the race, so they stay out of the Re-scrape needed alerts. Every
+10 min (`refreshFlaggedPedigrees`) the flagged horses are re-read, so fixing the horse clears
+the flag within minutes. (Found at the start: 209 harness horses have the sire "Bling It"
+where the source says "Bling It On", a cut-off name in our data.) A separate **jockey check** runs every
 `JOCKEY_CHECK_EVERY_MS` (3 h; Dinesh may ask for 2 h): races starting in the
 next 24 h that still have a running horse with no jockey, plus every T / H
 race in the next `WEIGHT_CHECK_WINDOW_MS` (12 h) for barrier / weight, one
