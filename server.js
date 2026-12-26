@@ -1361,14 +1361,21 @@ function buildVideoKey(dateStr, country, course, raceNo) {
 // settings (FEED_API_KEY, Portainer) -- it is not in the code or in git and is
 // never logged (errors carry the status only, not the address).
 const FEED_BASE_URL = (process.env.FEED_BASE_URL || 'http://japanvision.co:8085').replace(/\/+$/, '');
-const FEED_API_KEY = process.env.FEED_API_KEY || '';
+// Spaces or quotes around the pasted value are dropped.
+const FEED_API_KEY = (process.env.FEED_API_KEY || '').trim().replace(/^["']|["']$/g, '').trim();
 function feedUrl(endpoint, dateStr) {
   const url = `${FEED_BASE_URL}/${endpoint}/${dateStr}`;
   return FEED_API_KEY ? `${url}?apiKey=${encodeURIComponent(FEED_API_KEY)}` : url;
 }
-// A refused key says so; any other status keeps the plain wording of its caller.
+// A refused key says whether the server has one at all (a Portainer variable
+// must also be listed in the stack's environment section to reach the
+// container) or the feed turned it down; any other status keeps the plain
+// wording of its caller. Only the key's length is shown, never the key.
 function feedHttpError(res, plain) {
-  return new Error(res.status === 401 ? 'The feed refused us: API key missing or wrong (FEED_API_KEY in the server settings)' : plain);
+  if (res.status !== 401) return new Error(plain);
+  return new Error(FEED_API_KEY
+    ? `The feed refused our API key (FEED_API_KEY is set, ${FEED_API_KEY.length} characters): the key is wrong or incomplete`
+    : 'The feed needs an API key, but FEED_API_KEY is not set in the server (add it to the Portainer stack variables and to the stack file under environment, then redeploy)');
 }
 
 function fetchGreyhoundSpeedMapEventKeys(dateStr) {
