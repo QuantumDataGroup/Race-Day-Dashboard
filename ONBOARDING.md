@@ -80,6 +80,9 @@ restart (a restart is still harmless/recommended for consistency).
 - **Speed Map source**: `{FEED_BASE_URL}/getStatsGrey/{date}?apiKey=…` (since 26 Dec 2026
   `http://japanvision.co:8085`; the old `57.181.204.168:8085` stopped answering). The key is
   `FEED_API_KEY` in the server settings (Portainer, entered by Dinesh only; never in git or logs).
+  The host is slow and uneven (8-37 s per call on 26 Dec): a request waits up to 90 s (`FEED_TIMEOUT_MS`), the
+  System Health probe 60 s, and a dashboard page waits for a feed only 25 s (`FEED_WAIT_MS`), then skips that
+  check while the request finishes in the background.
   No key = HTTP 401; System Health says whether FEED_API_KEY is not set in the server (Portainer: add it to the stack variables AND list it under `environment` in the stack file) or the feed refused it (shows its length only).
   — Greyhound-only predictions feed. Each row's `EventID` is shaped
   `"<rsMeetingId>:<raceNo>"`; joined to our own races via
