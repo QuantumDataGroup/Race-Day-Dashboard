@@ -773,6 +773,22 @@ async function dispatchChangeAlerts(raceInfo) {
 const SERVER_STARTED_AT = new Date();
 const HEALTH_CACHE_MS = 60 * 1000;
 const FEED_SLOW_MS = 20 * 1000;
+// The new feed host (26 Dec 2026) is slow and uneven: the same day's Speed Map
+// took 8 to 37 s and the Scratchings feed 21 to 36 s, sometimes dropping the
+// connection. So a request now waits up to 90 s (was 25 s; per Dinesh), the
+// System Health probe 60 s so that page doesn't hang, and a dashboard page
+// waits for a feed only FEED_WAIT_MS: after that it skips that check and the
+// request keeps loading in the background, so the next refresh has the data.
+const FEED_TIMEOUT_MS = 90 * 1000;
+const FEED_HEALTH_TIMEOUT_MS = 60 * 1000;
+const FEED_WAIT_MS = 25 * 1000;
+function waitAtMost(promise, ms) {
+  let timer;
+  const limit = new Promise((resolve, reject) => {
+    timer = setTimeout(() => reject(new Error(`still loading after ${ms / 1000} s, it keeps loading in the background`)), ms);
+  });
+  return Promise.race([promise, limit]).finally(() => clearTimeout(timer));
+}
 const SCRAPE_QUIET_WARN_MS = 60 * 60 * 1000;
 const CHANGE_CHECK_LATE_MS = 6 * 60 * 1000;
 // Files only read at startup: uploading a newer one needs a restart.
@@ -798,7 +814,7 @@ async function timed(fn) {
 }
 
 async function fetchFeedRows(url) {
-  const res = await fetch(url, { signal: AbortSignal.timeout(25000) });
+  const res = await fetch(url, { signal: AbortSignal.timeout(FEED_HEALTH_TIMEOUT_MS) });
   if (!res.ok) throw feedHttpError(res, `HTTP ${res.status}`);
   const json = await res.json();
   return Array.isArray(json.data) ? json.data.length : 0;
@@ -1386,7 +1402,7 @@ async function loadGreyhoundSpeedMapEventKeys(dateStr) {
   // runner-row for every Greyhound race that date (thousands of rows) in
   // one response, confirmed to genuinely take 8+ seconds even on a plain
   // curl (21 Sep 2026), not just slow from this dev box.
-  const res = await fetch(feedUrl('getStatsGrey', dateStr), { signal: AbortSignal.timeout(25000) });
+  const res = await fetch(feedUrl('getStatsGrey', dateStr), { signal: AbortSignal.timeout(FEED_TIMEOUT_MS) });
   if (!res.ok) throw feedHttpError(res, `Speed map stats request failed (${res.status})`);
   const json = await res.json();
   const rows = Array.isArray(json.data) ? json.data : [];
@@ -1406,7 +1422,7 @@ async function attachSpeedMapStatus(docs, dateStr) {
 
   let upstreamKeys;
   try {
-    upstreamKeys = await fetchGreyhoundSpeedMapEventKeys(dateStr);
+    upstreamKeys = await waitAtMost(fetchGreyhoundSpeedMapEventKeys(dateStr), FEED_WAIT_MS);
   } catch (err) {
     console.warn(`[race-dashboard] WARNING: could not fetch greyhound speed map stats for ${dateStr}: ${err.message} -- skipping speed map check`);
     return;
@@ -1455,7 +1471,7 @@ async function loadScratchingsFeed(dateStr) {
   let lastErr;
   for (let attempt = 1; attempt <= 2; attempt++) {
     try {
-      const res = await fetch(feedUrl('getScratchingsGrey', dateStr), { signal: AbortSignal.timeout(25000) });
+      const res = await fetch(feedUrl('getScratchingsGrey', dateStr), { signal: AbortSignal.timeout(FEED_TIMEOUT_MS) });
       if (!res.ok) throw feedHttpError(res, `Scratchings request failed (${res.status})`);
       const json = await res.json();
       return Array.isArray(json.data) ? json.data : [];
@@ -1487,7 +1503,7 @@ async function attachScratchingStatus(docs, dateStr) {
 
   let scratchingsByKey;
   try {
-    scratchingsByKey = await fetchScratchingsByMeetingRace(dateStr);
+    scratchingsByKey = await waitAtMost(fetchScratchingsByMeetingRace(dateStr), FEED_WAIT_MS);
   } catch (err) {
     console.warn(`[race-dashboard] WARNING: could not fetch scratchings for ${dateStr}: ${err.message} -- skipping scratching check`);
     return;
