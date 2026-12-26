@@ -800,7 +800,7 @@ async function timed(fn) {
 
 async function fetchFeedRows(url) {
   const res = await fetch(url, { signal: AbortSignal.timeout(25000) });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  if (!res.ok) throw feedHttpError(res, `HTTP ${res.status}`);
   const json = await res.json();
   return Array.isArray(json.data) ? json.data.length : 0;
 }
@@ -840,8 +840,8 @@ async function runHealthChecks() {
 
   const [db, speed, scratch, video] = await Promise.all([
     timed(async () => { await (await getClient()).db().admin().ping(); }),
-    timed(() => fetchFeedRows(SPEED_MAP_GREYHOUND_STATS_URL + today)),
-    timed(() => fetchFeedRows(SCRATCHINGS_STATS_URL + today)),
+    timed(() => fetchFeedRows(feedUrl('getStatsGrey', today))),
+    timed(() => fetchFeedRows(feedUrl('getScratchingsGrey', today))),
     timed(async () => {
       if (!jobOn('video')) return 'off'; // turned off: not asked
       const url = new URL(VIDEO_LIST_URL);
@@ -1354,7 +1354,22 @@ function buildVideoKey(dateStr, country, course, raceNo) {
 // flagged as "Missing Speed Map", the same way attachVideoStatus above
 // flags a genuinely missing video rather than one that just hasn't been
 // uploaded.
-const SPEED_MAP_GREYHOUND_STATS_URL = 'http://57.181.204.168:8085/getStatsGrey/';
+// The Speed Map and Scratchings feeds moved (26 Dec 2026, per Dinesh): the old
+// address 57.181.204.168:8085 stopped answering, the same service now runs at
+// japanvision.co:8085 and wants an API key (`?apiKey=`; without it HTTP 401
+// "Missing or wrong API key"). The key is only ever set by Dinesh, in the server
+// settings (FEED_API_KEY, Portainer) -- it is not in the code or in git and is
+// never logged (errors carry the status only, not the address).
+const FEED_BASE_URL = (process.env.FEED_BASE_URL || 'http://japanvision.co:8085').replace(/\/+$/, '');
+const FEED_API_KEY = process.env.FEED_API_KEY || '';
+function feedUrl(endpoint, dateStr) {
+  const url = `${FEED_BASE_URL}/${endpoint}/${dateStr}`;
+  return FEED_API_KEY ? `${url}?apiKey=${encodeURIComponent(FEED_API_KEY)}` : url;
+}
+// A refused key says so; any other status keeps the plain wording of its caller.
+function feedHttpError(res, plain) {
+  return new Error(res.status === 401 ? 'The feed refused us: API key missing or wrong (FEED_API_KEY in the server settings)' : plain);
+}
 
 function fetchGreyhoundSpeedMapEventKeys(dateStr) {
   return cached(`feed-speedmap|${dateStr}`, FEED_FRESH_MS, FEED_STALE_MS, () => loadGreyhoundSpeedMapEventKeys(dateStr));
@@ -1365,8 +1380,8 @@ async function loadGreyhoundSpeedMapEventKeys(dateStr) {
   // runner-row for every Greyhound race that date (thousands of rows) in
   // one response, confirmed to genuinely take 8+ seconds even on a plain
   // curl (21 Sep 2026), not just slow from this dev box.
-  const res = await fetch(SPEED_MAP_GREYHOUND_STATS_URL + dateStr, { signal: AbortSignal.timeout(25000) });
-  if (!res.ok) throw new Error(`Speed map stats request failed (${res.status})`);
+  const res = await fetch(feedUrl('getStatsGrey', dateStr), { signal: AbortSignal.timeout(25000) });
+  if (!res.ok) throw feedHttpError(res, `Speed map stats request failed (${res.status})`);
   const json = await res.json();
   const rows = Array.isArray(json.data) ? json.data : [];
   const keys = new Set();
@@ -1420,7 +1435,6 @@ async function attachSpeedMapStatus(docs, dateStr) {
 // scratched runner numbered 9, one past our field of 8) is a reserve/
 // emergency runner never part of our own field, not a sync gap -- skipped
 // rather than flagged.
-const SCRATCHINGS_STATS_URL = 'http://57.181.204.168:8085/getScratchingsGrey/';
 
 // The day's feed meetings, shared by the scratching check below and the
 // Missing Meetings page. Fresher than the other feeds: a scratching is
@@ -1435,8 +1449,8 @@ async function loadScratchingsFeed(dateStr) {
   let lastErr;
   for (let attempt = 1; attempt <= 2; attempt++) {
     try {
-      const res = await fetch(SCRATCHINGS_STATS_URL + dateStr, { signal: AbortSignal.timeout(25000) });
-      if (!res.ok) throw new Error(`Scratchings request failed (${res.status})`);
+      const res = await fetch(feedUrl('getScratchingsGrey', dateStr), { signal: AbortSignal.timeout(25000) });
+      if (!res.ok) throw feedHttpError(res, `Scratchings request failed (${res.status})`);
       const json = await res.json();
       return Array.isArray(json.data) ? json.data : [];
     } catch (err) {

@@ -77,12 +77,15 @@ restart (a restart is still harmless/recommended for consistency).
     popup is open on, not the whole grid.
 
 ### External HTTP APIs (fetched server-side, per date)
-- **Speed Map source**: `http://57.181.204.168:8085/getStatsGrey/{date}`
+- **Speed Map source**: `{FEED_BASE_URL}/getStatsGrey/{date}?apiKey=…` (since 26 Dec 2026
+  `http://japanvision.co:8085`; the old `57.181.204.168:8085` stopped answering). The key is
+  `FEED_API_KEY` in the server settings (Portainer, entered by Dinesh only; never in git or logs).
+  No key = HTTP 401, System Health shows "API key missing or wrong".
   — Greyhound-only predictions feed. Each row's `EventID` is shaped
   `"<rsMeetingId>:<raceNo>"`; joined to our own races via
   `meetings.rsMeetingId` (verified exact match against real data).
 - **Scratchings source**:
-  `http://57.181.204.168:8085/getScratchingsGrey/{date}` — covers ALL
+  `{FEED_BASE_URL}/getScratchingsGrey/{date}?apiKey=…` — covers ALL
   three disciplines. Each meeting's `MeetingID` matches
   `meetings.tabMeetingId` (**not** `rsMeetingId` — a different id space,
   confirmed against real meetings). Runners inside are matched to our own
