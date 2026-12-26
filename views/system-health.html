@@ -49,6 +49,21 @@
 
     <div class="sh-grid" id="grid"></div>
 
+    <section class="os-panel" id="fkPanel" hidden>
+      <div class="os-head">
+        <h2><i class="fa-solid fa-key"></i> Feed API key</h2>
+        <div class="os-filters"></div>
+        <button type="button" class="adm-btn" id="fkClose"><i class="fa-solid fa-xmark"></i> Close</button>
+      </div>
+      <p class="os-note" id="fkNote">Loading…</p>
+      <form class="fk-row" id="fkForm" autocomplete="off">
+        <input type="password" class="fk-input" id="fkInput" placeholder="Paste the API key here" autocomplete="new-password" spellcheck="false" maxlength="200">
+        <button type="submit" class="adm-btn primary" id="fkSave"><i class="fa-solid fa-floppy-disk"></i> Check and save</button>
+        <button type="button" class="adm-btn" id="fkRemove" hidden><i class="fa-solid fa-trash"></i> Remove saved key</button>
+      </form>
+      <p class="os-note" id="fkMsg"></p>
+    </section>
+
     <section class="os-panel" id="osPanel" hidden>
       <div class="os-head">
         <h2><i class="fa-solid fa-globe"></i> Official sites</h2>
@@ -111,6 +126,8 @@
           '<span class="sh-top-right">' + sw + '<span class="sh-pill sh-' + c.status + '"><i></i>' + LABEL[c.status] + '</span></span></div>' +
           '<div class="sh-main">' + localTimes(c.main) + '</div><div class="sh-sub">' + localTimes(c.sub) + '</div>' +
           // Weekly report (Oct 2026): preview the PDF, or send last week's to ClickUp now.
+          // Feed API key (26 Dec 2026): the master admin pastes the key for the two feeds.
+          ((c.key === 'speedmap' || c.key === 'scratchings') && h.canSwitch ? '<div class="sh-actions"><button type="button" class="adm-btn" data-feedkey-open="1"><i class="fa-solid fa-key"></i> API key</button></div>' : '') +
           // Official sites (8 Dec 2026): opens the list under the cards.
           (c.key === 'official-sites' ? '<div class="sh-actions"><button type="button" class="adm-btn primary" data-os-open="1"><i class="fa-solid fa-list"></i> Show sites</button></div>' : '') +
           (c.key === 'reports' ? '<div class="sh-actions"><a class="adm-btn" href="/api/reports/preview?kind=weekly" target="_blank" rel="noopener"><i class="fa-regular fa-file-pdf"></i> Preview PDF</a> ' +
@@ -162,6 +179,7 @@
           .catch(function (err) { alert('Not changed: ' + err.message); sw.disabled = false; });
         return;
       }
+      if (e.target.closest('[data-feedkey-open]')) { openFeedKey(); return; }
       if (e.target.closest('[data-os-open]')) { openSites(); return; }
       var btn = e.target.closest('[data-send-report]');
       if (!btn) return;
@@ -174,6 +192,60 @@
         .catch(function (err) { reportMsg = 'Not sent: ' + err.message; })
         .then(function () { var m = document.getElementById('reportMsg'); if (m) m.textContent = reportMsg; btn.disabled = false; });
     });
+    // --- Feed API key (26 Dec 2026, per Dinesh) ---
+    var fkInfo = null;
+    function fkRender() {
+      var i = fkInfo || {};
+      var note = i.source === 'env' ? 'The key is set in the server settings (FEED_API_KEY), ' + i.length + ' characters. That one is used; change it there.'
+        : i.source === 'saved' ? 'A key is saved here' + (i.by ? ' by ' + esc(i.by) : '') + (i.at ? ' on ' + localTimes(i.at) : '') + ', ' + i.length + ' characters. Paste a new one to replace it.'
+        : 'No key is set yet.';
+      document.getElementById('fkNote').innerHTML = note + '<br>Both feeds (Speed Map and Scratchings) use it. The feed is asked first whether it accepts the key; a refused key is not saved. The key is kept only on the server, never shown again and never written to the logs.';
+      var locked = i.source === 'env' || !i.canEdit;
+      document.getElementById('fkInput').disabled = locked;
+      document.getElementById('fkSave').disabled = locked;
+      document.getElementById('fkRemove').hidden = !(i.source === 'saved' && i.canEdit);
+    }
+    function fkLoad() {
+      return fetch('/api/admin/feed-key')
+        .then(function (res) { return res.json().then(function (j) { if (!res.ok) throw new Error(j.error || 'Failed'); return j; }); })
+        .then(function (j) { fkInfo = j; fkRender(); })
+        .catch(function (err) { document.getElementById('fkNote').textContent = 'Could not load: ' + err.message; });
+    }
+    function fkSay(t) { document.getElementById('fkMsg').textContent = t || ''; }
+    function fkSend(method, body) {
+      return fetch('/api/admin/feed-key', { method: method, headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })
+        .then(function (res) { return res.json().then(function (j) { if (!res.ok) throw new Error(j.error || 'Failed'); return j; }); });
+    }
+    document.getElementById('fkClose').addEventListener('click', function () { document.getElementById('fkPanel').hidden = true; });
+    document.getElementById('fkForm').addEventListener('submit', function (e) {
+      e.preventDefault();
+      var input = document.getElementById('fkInput');
+      var key = input.value;
+      if (!key.trim()) { fkSay('Paste the key first.'); return; }
+      var save = document.getElementById('fkSave');
+      save.disabled = true;
+      fkSay('Asking the feed if it accepts the key… this can take up to a minute.');
+      fkSend('POST', { key: key })
+        .then(function (j) {
+          input.value = '';
+          fkInfo = j; fkRender();
+          fkSay(j.check === 'accepted' ? 'The feed accepted the key and it is saved. Checking the feeds now…' : 'Saved, but the feed did not give a clear answer in time, so it could not be confirmed. Checking the feeds now…');
+          load(true);
+        })
+        .catch(function (err) { fkSay('Not saved: ' + err.message); })
+        .then(function () { save.disabled = !!(fkInfo && (fkInfo.source === 'env' || !fkInfo.canEdit)); });
+    });
+    document.getElementById('fkRemove').addEventListener('click', function () {
+      if (!confirm('Remove the saved feed API key?\n\nThe Speed Map and Scratchings checks stop working until a key is set again.')) return;
+      fkSend('DELETE').then(function (j) { fkInfo = j; fkRender(); fkSay('The saved key was removed.'); load(true); })
+        .catch(function (err) { fkSay('Not removed: ' + err.message); });
+    });
+    function openFeedKey() {
+      var p = document.getElementById('fkPanel');
+      p.hidden = false;
+      fkSay('');
+      fkLoad().then(function () { p.scrollIntoView({ behavior: 'smooth', block: 'start' }); });
+    }
     // --- Official sites list (8 Dec 2026, per Dinesh) ---
     var CODE_NAME = { T: 'Thoroughbred', H: 'Harness', G: 'Greyhound' };
     var OS_LABEL = { ok: 'OK', blocked: 'Blocked', error: 'No answer', off: 'Off', none: 'Not checked', link: 'Link only' };

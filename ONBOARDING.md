@@ -80,6 +80,7 @@ restart (a restart is still harmless/recommended for consistency).
 - **Speed Map source**: `{FEED_BASE_URL}/getStatsGrey/{date}?apiKey=…` (since 26 Dec 2026
   `http://japanvision.co:8085`; the old `57.181.204.168:8085` stopped answering). The key is
   `FEED_API_KEY` in the server settings (Portainer, entered by Dinesh only; never in git or logs).
+  Second way (26 Dec 2026): the master admin pastes it on System Health ("API key" button on the Speed Map / Scratchings cards). The feed is asked first, a refused key (401) is not saved; it is kept in `feed-key.json` in the data folder (never in git, logs or sent back to the browser; only its length is shown). The server setting wins when both exist.
   The host is slow and uneven (8-37 s per call on 26 Dec): a request waits up to 90 s (`FEED_TIMEOUT_MS`), the
   System Health probe 60 s, and a dashboard page waits for a feed only 25 s (`FEED_WAIT_MS`), then skips that
   check while the request finishes in the background.
