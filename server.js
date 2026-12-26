@@ -1377,10 +1377,29 @@ function buildVideoKey(dateStr, country, course, raceNo) {
 // never logged (errors carry the status only, not the address).
 const FEED_BASE_URL = (process.env.FEED_BASE_URL || 'http://japanvision.co:8085').replace(/\/+$/, '');
 // Spaces or quotes around the pasted value are dropped.
-const FEED_API_KEY = (process.env.FEED_API_KEY || '').trim().replace(/^["']|["']$/g, '').trim();
+const cleanFeedKey = (s) => String(s || '').trim().replace(/^["']|["']$/g, '').trim();
+const FEED_API_KEY_ENV = cleanFeedKey(process.env.FEED_API_KEY);
+// Second way to give the key (26 Dec 2026, per Dinesh, who can't always get at
+// the Portainer stack): the master admin pastes it on System Health and it is
+// kept in feed-key.json in the data folder (never in git, never logged, never
+// sent back to the browser -- only its length). The server setting wins when
+// both exist.
+const FEED_KEY_PATH = path.join(ACTIVITY_LOG_DIR, 'feed-key.json');
+let feedKeySaved = null; // { key, by, at }
+try {
+  if (fs.existsSync(FEED_KEY_PATH)) {
+    const j = JSON.parse(fs.readFileSync(FEED_KEY_PATH, 'utf8'));
+    if (j && cleanFeedKey(j.key)) feedKeySaved = { key: cleanFeedKey(j.key), by: j.by || null, at: j.at || null };
+  }
+} catch (err) {
+  console.warn(`[race-dashboard] WARNING: could not read ${FEED_KEY_PATH}: ${err.message} -- no saved feed key`);
+}
+function feedApiKey() { return FEED_API_KEY_ENV || (feedKeySaved && feedKeySaved.key) || ''; }
+function feedKeySource() { return FEED_API_KEY_ENV ? 'env' : feedKeySaved ? 'saved' : 'none'; }
 function feedUrl(endpoint, dateStr) {
   const url = `${FEED_BASE_URL}/${endpoint}/${dateStr}`;
-  return FEED_API_KEY ? `${url}?apiKey=${encodeURIComponent(FEED_API_KEY)}` : url;
+  const key = feedApiKey();
+  return key ? `${url}?apiKey=${encodeURIComponent(key)}` : url;
 }
 // A refused key says whether the server has one at all (a Portainer variable
 // must also be listed in the stack's environment section to reach the
@@ -1388,9 +1407,11 @@ function feedUrl(endpoint, dateStr) {
 // wording of its caller. Only the key's length is shown, never the key.
 function feedHttpError(res, plain) {
   if (res.status !== 401) return new Error(plain);
-  return new Error(FEED_API_KEY
-    ? `The feed refused our API key (FEED_API_KEY is set, ${FEED_API_KEY.length} characters): the key is wrong or incomplete`
-    : 'The feed needs an API key, but FEED_API_KEY is not set in the server (add it to the Portainer stack variables and to the stack file under environment, then redeploy)');
+  const key = feedApiKey();
+  const where = FEED_API_KEY_ENV ? 'FEED_API_KEY is set in the server' : 'saved on System Health';
+  return new Error(key
+    ? `The feed refused our API key (${where}, ${key.length} characters): the key is wrong or incomplete`
+    : 'The feed needs an API key and none is set: the master admin can paste it on System Health (Feed API key), or it can be added as FEED_API_KEY in the Portainer stack (variable plus a line under environment, then redeploy)');
 }
 
 function fetchGreyhoundSpeedMapEventKeys(dateStr) {
@@ -4445,6 +4466,65 @@ app.post('/api/admin/jobs/:key', requireWork, (req, res) => {
   logActivity(req, on ? 'job-on' : 'job-off', { job: key });
   console.log(`[race-dashboard] Job ${key} turned ${on ? 'on' : 'off'} by ${req.session.username}`);
   res.json({ ok: true, key, on });
+});
+
+// --- Feed API key (26 Dec 2026, per Dinesh) --------------------------------
+// Master admin only. The key is never sent back (only its length) and never
+// logged. Saving first asks the feed whether it accepts the key: a refused
+// key (HTTP 401) is not saved; if the feed doesn't answer in time the key is
+// saved with a note, because it may still be right.
+function feedKeyInfo(req) {
+  const key = feedApiKey();
+  return {
+    canEdit: isMasterAdmin(req), source: feedKeySource(), length: key ? key.length : 0,
+    by: feedKeySaved && !FEED_API_KEY_ENV ? feedKeySaved.by : null, at: feedKeySaved && !FEED_API_KEY_ENV ? feedKeySaved.at : null,
+  };
+}
+function dropFeedCaches() {
+  for (const k of [...memoCache.keys()]) if (k.startsWith('feed-speedmap|') || k.startsWith('feed-scratchings|')) memoCache.delete(k);
+  healthCache = null;
+}
+async function testFeedKey(key) {
+  try {
+    const url = `${FEED_BASE_URL}/getScratchingsGrey/${todayStr()}?apiKey=${encodeURIComponent(key)}`;
+    const res = await fetch(url, { signal: AbortSignal.timeout(60 * 1000) });
+    try { await res.body.cancel(); } catch (err) { /* already closed */ }
+    if (res.status === 401) return 'refused';
+    return res.ok ? 'accepted' : 'unclear';
+  } catch (err) {
+    return 'no-answer';
+  }
+}
+app.get('/api/admin/feed-key', requirePermission('health'), (req, res) => {
+  res.json(feedKeyInfo(req));
+});
+app.post('/api/admin/feed-key', requireWork, async (req, res) => {
+  if (!isMasterAdmin(req)) return res.status(403).json({ error: 'Only the master admin can set the feed API key' });
+  if (FEED_API_KEY_ENV) return res.status(409).json({ error: 'The key is set in the server settings (FEED_API_KEY), which wins over a saved one. Change it there.' });
+  const key = cleanFeedKey(req.body && req.body.key);
+  if (!/^\S{8,200}$/.test(key)) return res.status(400).json({ error: 'That does not look like a key (8 to 200 characters, no spaces).' });
+  const result = await testFeedKey(key);
+  if (result === 'refused') return res.status(422).json({ error: 'The feed refused this key (HTTP 401), so it was not saved. Check that it is copied completely.' });
+  try {
+    const tmp = `${FEED_KEY_PATH}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify({ key, by: req.session.username, at: new Date().toISOString() }), { encoding: 'utf8', mode: 0o600 });
+    fs.renameSync(tmp, FEED_KEY_PATH);
+  } catch (err) {
+    return res.status(500).json({ error: `Could not save: ${err.message}` });
+  }
+  feedKeySaved = { key, by: req.session.username, at: new Date().toISOString() };
+  dropFeedCaches();
+  logActivity(req, 'feed-key-set', { detail: `Feed API key saved (${key.length} characters)` });
+  console.log(`[race-dashboard] Feed API key saved by ${req.session.username} (${key.length} characters)`);
+  res.json({ ...feedKeyInfo(req), check: result });
+});
+app.delete('/api/admin/feed-key', requireWork, (req, res) => {
+  if (!isMasterAdmin(req)) return res.status(403).json({ error: 'Only the master admin can remove the feed API key' });
+  try { fs.unlinkSync(FEED_KEY_PATH); } catch (err) { if (err.code !== 'ENOENT') return res.status(500).json({ error: `Could not remove: ${err.message}` }); }
+  feedKeySaved = null;
+  dropFeedCaches();
+  logActivity(req, 'feed-key-removed', { detail: 'Saved feed API key removed' });
+  res.json(feedKeyInfo(req));
 });
 
 // --- Official sites (8 Dec 2026, per Dinesh) -------------------------------
