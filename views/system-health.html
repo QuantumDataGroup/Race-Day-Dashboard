@@ -49,6 +49,30 @@
 
     <div class="sh-grid" id="grid"></div>
 
+    <section class="os-panel" id="tfPanel" hidden>
+      <div class="os-head">
+        <h2><i class="fa-solid fa-plug"></i> Trader feed (bookmakers)</h2>
+        <div class="os-filters"></div>
+        <button type="button" class="adm-btn" id="tfClose"><i class="fa-solid fa-xmark"></i> Close</button>
+      </div>
+      <p class="os-note" id="tfNote">Loading…</p>
+      <div id="tfSetup" hidden>
+        <p class="os-note">1. Type the bookmaker's name (one URL per bookmaker; the sender does not put the name in the message). 2. Send the URL and the secret to the Trader developer, privately, not by chat.</p>
+        <div class="fk-row">
+          <input type="text" class="fk-input" id="tfName" placeholder="Bookmaker name, e.g. wsb" maxlength="40" autocomplete="off" style="flex: 0 1 200px">
+          <input type="text" class="fk-input" id="tfUrl" readonly>
+          <button type="button" class="adm-btn" id="tfCopyUrl"><i class="fa-regular fa-copy"></i> Copy URL</button>
+        </div>
+        <div class="fk-row" style="margin-top: 8px">
+          <button type="button" class="adm-btn primary" id="tfGen"><i class="fa-solid fa-key"></i> Make secret</button>
+          <input type="text" class="fk-input" id="tfSecret" readonly hidden>
+          <button type="button" class="adm-btn" id="tfCopySecret" hidden><i class="fa-regular fa-copy"></i> Copy secret</button>
+        </div>
+        <p class="os-note" id="tfMsg"></p>
+      </div>
+      <div class="os-table-wrap"><table class="os-table"><thead><tr><th>Bookmaker</th><th>Last message</th><th>Races</th><th>PRICE</th><th>STATUS</th><th>RESULT</th><th>CONDITIONS</th><th>Ignored</th><th>Rejected</th></tr></thead><tbody id="tfBody"></tbody></table></div>
+    </section>
+
     <section class="os-panel" id="fkPanel" hidden>
       <div class="os-head">
         <h2><i class="fa-solid fa-key"></i> Feed API key</h2>
@@ -126,6 +150,8 @@
           '<span class="sh-top-right">' + sw + '<span class="sh-pill sh-' + c.status + '"><i></i>' + LABEL[c.status] + '</span></span></div>' +
           '<div class="sh-main">' + localTimes(c.main) + '</div><div class="sh-sub">' + localTimes(c.sub) + '</div>' +
           // Weekly report (Oct 2026): preview the PDF, or send last week's to ClickUp now.
+          // Trader feed (29 Dec 2026): setup, secret and what arrived, per bookmaker.
+          (c.key === 'trader-feed' ? '<div class="sh-actions"><button type="button" class="adm-btn" data-tf-open="1"><i class="fa-solid fa-plug"></i> ' + (h.canSwitch ? 'Setup' : 'Details') + '</button></div>' : '') +
           // Feed API key (26 Dec 2026): the master admin pastes the key for the two feeds.
           ((c.key === 'speedmap' || c.key === 'scratchings') && h.canSwitch ? '<div class="sh-actions"><button type="button" class="adm-btn" data-feedkey-open="1"><i class="fa-solid fa-key"></i> API key</button></div>' : '') +
           // Official sites (8 Dec 2026): opens the list under the cards.
@@ -180,6 +206,7 @@
         return;
       }
       if (e.target.closest('[data-feedkey-open]')) { openFeedKey(); return; }
+      if (e.target.closest('[data-tf-open]')) { openTraderFeed(); return; }
       if (e.target.closest('[data-os-open]')) { openSites(); return; }
       var btn = e.target.closest('[data-send-report]');
       if (!btn) return;
@@ -192,6 +219,72 @@
         .catch(function (err) { reportMsg = 'Not sent: ' + err.message; })
         .then(function () { var m = document.getElementById('reportMsg'); if (m) m.textContent = reportMsg; btn.disabled = false; });
     });
+    // --- Trader feed (29 Dec 2026, per Dinesh) ---
+    var tfInfo = null;
+    function tfSlug(s) { return String(s || '').trim().toLowerCase().replace(/[\s.]+/g, '-').replace(/[^a-z0-9_-]/g, ''); }
+    function tfRenderUrl() {
+      var slug = tfSlug(document.getElementById('tfName').value);
+      document.getElementById('tfUrl').value = location.origin + '/api/trader-feed/' + (slug || '<bookmaker>');
+    }
+    function tfAgo(iso) {
+      if (!iso) return '-';
+      var s = Math.round((Date.now() - Date.parse(iso)) / 1000);
+      return s < 60 ? s + ' s ago' : s < 3600 ? Math.round(s / 60) + ' min ago' : Math.round(s / 3600) + ' h ago';
+    }
+    function tfRender() {
+      var i = tfInfo || {};
+      var sec = i.secret || {};
+      document.getElementById('tfNote').innerHTML = (sec.source === 'env' ? 'The secret is set in the server settings (TRADER_FEED_SECRET).'
+        : sec.source === 'saved' ? 'A secret was made' + (sec.by ? ' by ' + esc(sec.by) : '') + (sec.at ? ' on ' + localTimes(sec.at) : '') + '. It is not shown again; making a new one stops the old one.'
+        : 'No secret yet.') +
+        '<br>The Trader pushes one JSON message per change (PRICE, STATUS, RESULT, CONDITIONS), signed with <b>X-Signature: sha256=&lt;HMAC-SHA256 of the body&gt;</b> (a Bearer token or X-Api-Key with the same secret also works). The newest Sequence per bookmaker, race and type is kept. There is no heartbeat: a quiet race is normal.';
+      document.getElementById('tfSetup').hidden = !i.canEdit;
+      document.getElementById('tfGen').disabled = sec.source === 'env';
+      var b = i.bookmakers || [];
+      document.getElementById('tfBody').innerHTML = b.length ? b.map(function (x) {
+        var t = x.byType || {};
+        function c(k) { return t[k] ? t[k].count : 0; }
+        return '<tr><td>' + esc(x.name) + '</td><td>' + tfAgo(x.lastAt) + '</td><td>' + x.races + '</td><td>' + c('PRICE') + '</td><td>' + c('STATUS') + '</td><td>' + c('RESULT') + '</td><td>' + c('CONDITIONS') + '</td><td>' + x.ignored + '</td><td>' + x.rejected + (x.lastRejectedReason ? '<div class="os-sub">' + esc(x.lastRejectedReason) + '</div>' : '') + '</td></tr>';
+      }).join('') : '<tr><td colspan="9" class="os-sub">Nothing has arrived yet.</td></tr>';
+    }
+    function tfLoad() {
+      return fetch('/api/admin/trader-feed')
+        .then(function (res) { return res.json().then(function (j) { if (!res.ok) throw new Error(j.error || 'Failed'); return j; }); })
+        .then(function (j) { tfInfo = j; tfRender(); })
+        .catch(function (err) { document.getElementById('tfNote').textContent = 'Could not load: ' + err.message; });
+    }
+    function tfCopy(id, btn) {
+      var el = document.getElementById(id);
+      var done = function () { var t = btn.innerHTML; btn.textContent = 'Copied'; setTimeout(function () { btn.innerHTML = t; }, 1500); };
+      if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(el.value).then(done, function () { el.select(); });
+      else { el.select(); }
+    }
+    document.getElementById('tfName').addEventListener('input', tfRenderUrl);
+    document.getElementById('tfCopyUrl').addEventListener('click', function () { tfCopy('tfUrl', this); });
+    document.getElementById('tfCopySecret').addEventListener('click', function () { tfCopy('tfSecret', this); });
+    document.getElementById('tfClose').addEventListener('click', function () { document.getElementById('tfPanel').hidden = true; document.getElementById('tfSecret').value = ''; });
+    document.getElementById('tfGen').addEventListener('click', function () {
+      var had = tfInfo && tfInfo.secret && tfInfo.secret.source === 'saved';
+      if (!confirm((had ? 'Make a NEW secret?\n\nThe old one stops working at once; the Trader developer must get the new one.' : 'Make the trader feed secret?') + '\n\nIt is shown once, copy it right away.')) return;
+      var btn = this; btn.disabled = true;
+      fetch('/api/admin/trader-feed/secret', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+        .then(function (res) { return res.json().then(function (j) { if (!res.ok) throw new Error(j.error || 'Failed'); return j; }); })
+        .then(function (j) {
+          var box = document.getElementById('tfSecret');
+          box.value = j.secret; box.hidden = false; document.getElementById('tfCopySecret').hidden = false;
+          document.getElementById('tfMsg').textContent = 'Copy the secret now: it is not shown again. Send it to the developer privately.';
+          return tfLoad();
+        })
+        .catch(function (err) { document.getElementById('tfMsg').textContent = 'Not made: ' + err.message; })
+        .then(function () { btn.disabled = !!(tfInfo && tfInfo.secret && tfInfo.secret.source === 'env'); });
+    });
+    function openTraderFeed() {
+      var p = document.getElementById('tfPanel');
+      p.hidden = false;
+      document.getElementById('tfMsg').textContent = '';
+      tfRenderUrl();
+      tfLoad().then(function () { p.scrollIntoView({ behavior: 'smooth', block: 'start' }); });
+    }
     // --- Feed API key (26 Dec 2026, per Dinesh) ---
     var fkInfo = null;
     function fkRender() {

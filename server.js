@@ -886,6 +886,25 @@ async function runHealthChecks() {
     r.ok ? `${r.ms > FEED_SLOW_MS ? 'Slow (over 20 s) · ' : ''}${r.value} ${unit} today` : r.error);
   feed('speedmap', 'Speed Map feed', speed, 'rows');
   feed('scratchings', 'Scratchings feed', scratch, 'meetings');
+  // Trader feed (29 Dec 2026): the Trader's pushes, one URL per bookmaker. They push
+  // on change with no heartbeat, so "quiet" is only a warning after 30 minutes.
+  {
+    const books = traderFeed.summary();
+    const si = traderFeed.secretInfo();
+    if (!traderFeed.hasSecret() && !books.length) {
+      add('trader-feed', 'Trader feed (bookmakers)', 'off', 'Not set up yet', 'The master admin makes the secret under Setup, then it goes to the Trader developer with the bookmaker URLs');
+    } else if (!books.length) {
+      add('trader-feed', 'Trader feed (bookmakers)', 'warn', 'Waiting for the first push', 'The secret is set; nothing has arrived from the Trader yet');
+    } else {
+      const quiet = books.filter((b) => now - Date.parse(b.lastAt) > 30 * 60 * 1000);
+      const rejected = books.filter((b) => b.lastRejectedAt && now - Date.parse(b.lastRejectedAt) < 60 * 60 * 1000);
+      add('trader-feed', 'Trader feed (bookmakers)', quiet.length || rejected.length ? 'warn' : 'ok',
+        `${books.length} bookmaker${books.length === 1 ? '' : 's'}`,
+        books.map((b) => `${b.name}: ${ageText(now - Date.parse(b.lastAt))}`).join(' · ') +
+        (quiet.length ? ` · quiet for over 30 min: ${quiet.map((b) => b.name).join(', ')}` : '') +
+        (rejected.length ? ` · bad messages in the last hour: ${rejected.map((b) => `${b.name} (${b.lastRejectedReason})`).join(', ')}` : ''));
+    }
+  }
   const runnersLast = runnersCheckState.lastRunAt ? Date.parse(runnersCheckState.lastRunAt) : null;
   const runnersLate = !runnersLast || now - runnersLast > RUNNERS_CHECK_EVERY_MS + 60 * 60 * 1000;
   const ns = runnersCheckState.stats;
@@ -4030,6 +4049,29 @@ app.use(session({
   // Kept in the data folder so a restart / deploy doesn't log everyone out (Oct 2026).
   store: new FileSessionStore({ file: path.join(ACTIVITY_LOG_DIR, 'sessions.json') }),
 }));
+// Trader feed receiver (29 Dec 2026, per Dinesh; trader-feed.js): the Trader's
+// system pushes what it sends to each bookmaker, one URL per bookmaker. It sits
+// ABOVE the login gate (the sender has no login) and is protected by the shared
+// secret instead: X-Signature (HMAC-SHA256 of the raw body), Bearer or X-Api-Key.
+// Answers fast (the sender waits 5 s). The body and the secret are never logged.
+const { createTraderFeed } = require('./trader-feed');
+const traderFeed = createTraderFeed({ dir: ACTIVITY_LOG_DIR, envSecret: process.env.TRADER_FEED_SECRET });
+// A redeploy stops the container with SIGTERM: write what was received first.
+for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => { try { traderFeed.save(); } catch (err) { /* nothing more to do */ } process.exit(0); });
+app.post(['/api/trader-feed', '/api/trader-feed/:bookmaker'], express.raw({ type: () => true, limit: '2mb' }), (req, res) => {
+  const raw = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+  const auth = traderFeed.verify(raw, req.headers);
+  if (auth === 'no-secret') return res.status(503).json({ error: 'The trader feed is not set up yet' });
+  if (auth !== 'ok') return res.status(401).json({ error: 'Wrong or missing signature / key' });
+  const bookmaker = traderFeed.cleanBookmaker(req.params.bookmaker || req.headers['x-bookmaker']);
+  if (!bookmaker) return res.status(400).json({ error: 'Bookmaker name missing: use /api/trader-feed/<bookmaker> or an X-Bookmaker header (letters, digits, - or _)' });
+  let payload;
+  try { payload = JSON.parse(raw.toString('utf8')); } catch (err) { return res.status(400).json({ error: 'The body is not valid JSON' }); }
+  const r = traderFeed.ingest(bookmaker, payload);
+  if (r.result === 'rejected') return res.status(422).json({ error: r.reason });
+  res.json({ ok: true, result: r.result });
+});
+
 app.use(express.urlencoded({ extended: false }));
 app.use(express.json());
 
@@ -4560,6 +4602,23 @@ app.post('/api/admin/feed-key', requireWork, async (req, res) => {
   logActivity(req, 'feed-key-set', { detail: `Feed API key saved (${key.length} characters)` });
   console.log(`[race-dashboard] Feed API key saved by ${req.session.username} (${key.length} characters)`);
   res.json({ ...feedKeyInfo(req), check: result });
+});
+// --- Trader feed admin (29 Dec 2026): master admin makes the secret, everyone with
+// the Health permission sees what arrived. The secret is returned once, when made.
+app.get('/api/admin/trader-feed', requirePermission('health'), (req, res) => {
+  res.json({ canEdit: isMasterAdmin(req), secret: traderFeed.secretInfo(), bookmakers: traderFeed.summary() });
+});
+app.post('/api/admin/trader-feed/secret', requireWork, (req, res) => {
+  if (!isMasterAdmin(req)) return res.status(403).json({ error: 'Only the master admin can make the trader feed secret' });
+  let secret;
+  try { secret = traderFeed.generateSecret(req.session.username); } catch (err) {
+    return res.status(err.code === 'ENV' ? 409 : 500).json({ error: err.message });
+  }
+  healthCache = null;
+  logActivity(req, 'trader-feed-secret', { detail: 'Trader feed secret created (the old one stops working)' });
+  console.log(`[race-dashboard] Trader feed secret created by ${req.session.username}`);
+  res.set('Cache-Control', 'no-store');
+  res.json({ secret, info: traderFeed.secretInfo() });
 });
 app.delete('/api/admin/feed-key', requireWork, (req, res) => {
   if (!isMasterAdmin(req)) return res.status(403).json({ error: 'Only the master admin can remove the feed API key' });

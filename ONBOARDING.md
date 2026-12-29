@@ -1109,3 +1109,11 @@ charting library.
 
 ## Results Missing: which source (29 Dec 2026)
 Results reach our races from two sources, RAS and SRP (collection `raceResults`, field `sourceId`; the merged one is `finalResults`). The "Results Missing" issue now says which one is missing, read from `raceResults` for that day (server.js `attachResultSources`, raceView.js `resultSourceReason`): "RAS has it, SRP is missing it", "neither RAS nor SRP has this race yet", "... has nothing for this meeting" (a source with no race at all for the meeting is not blamed), or "both have it, so it did not reach our race (sync gap)". Only for races with no result, not abandoned, not trials, today and earlier.
+
+## Trader feed: bookmaker pushes (29 Dec 2026)
+The Trader's system pushes what it sends to each bookmaker, so it can be compared with our data. Code: `trader-feed.js`, receiver and admin routes in server.js (`/api/trader-feed/<bookmaker>`, above the login gate), card + Setup panel on System Health.
+- HTTPS POST JSON, one URL per bookmaker (the name is not in the message; an `X-Bookmaker` header on `/api/trader-feed` works too). No redirects, answers within 5 s. Auth: `X-Signature: sha256=<HMAC-SHA256 of the raw body>` (or Bearer / `X-Api-Key` with the same secret). 401 wrong, 503 no secret yet, 400/422 bad message.
+- Messages: PRICE (runners, Scratched, Suspended, WinOdds, PlaceOdds), STATUS, RESULT, CONDITIONS; each is the full picture for its type. Per bookmaker + race + type the highest `Sequence` is kept, equal or lower is ignored. Race number = end of `RaceGuid` (`2026-12-04-SANDOWN-R4`). Push on change, no heartbeat: quiet is normal (warning only after 30 min); the sender repeats STATUS about every 3 min from 1 h before the jump.
+- The secret: master admin, System Health, Trader feed, Setup, Make secret (shown once, kept in `trader-feed-secret.json` mode 600, or env `TRADER_FEED_SECRET`). A new one stops the old one. Never in git or logs.
+- Stored: latest message per key in memory and `trader-feed-state.json` in the data folder (saved every 2 min and on SIGTERM; 2 days kept). Nothing is written to MongoDB.
+- Not built yet: the comparison with our data (scratchings, results, race status) and a fallback call when a push is missing (the sender has no pull API yet).
