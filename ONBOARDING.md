@@ -1106,3 +1106,6 @@ Express 4, `express-session` (in-memory, browser-session cookies),
 `<script>`/`<style>`, every dynamic bit (silks, Speed Map bars, the Chart
 tab's line chart) hand-rendered as inline SVG rather than pulling in a
 charting library.
+
+## Results Missing: which source (29 Dec 2026)
+Results reach our races from two sources, RAS and SRP (collection `raceResults`, field `sourceId`; the merged one is `finalResults`). The "Results Missing" issue now says which one is missing, read from `raceResults` for that day (server.js `attachResultSources`, raceView.js `resultSourceReason`): "RAS has it, SRP is missing it", "neither RAS nor SRP has this race yet", "... has nothing for this meeting" (a source with no race at all for the meeting is not blamed), or "both have it, so it did not reach our race (sync gap)". Only for races with no result, not abandoned, not trials, today and earlier.
