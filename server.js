@@ -2800,6 +2800,49 @@ async function fillFinishPositions(docs) {
   }
 }
 
+// Which result sources have a race that has no result (29 Dec 2026, per Dinesh).
+// Results arrive from RAS and SRP (collection raceResults, field sourceId); when
+// one doesn't deliver, the result is updated by hand, so the "Results Missing"
+// issue names the source that is missing. Only races without a result (not
+// abandoned, not trials) of today and earlier get it; one query per day, kept
+// for a minute.
+const RESULT_SOURCES = ['RAS', 'SRP'];
+function loadResultSourceIndex(dateStr) {
+  return cached(`result-sources|${dateStr}`, 60 * 1000, 2 * 60 * 1000, async () => {
+    const rows = await (await getClient()).db().collection('raceResults')
+      .find({ meetingDate: dateStr, sourceId: { $in: RESULT_SOURCES } })
+      .project({ sourceId: 1, tabMeetingId: 1, rsMeetingId: 1, eventNumber: 1, 'results.finishPosition': 1 })
+      .toArray();
+    const races = new Set(); // "SRC|t<tabMeetingId>|<n>" / "SRC|r<rsMeetingId>|<n>"
+    const meetings = new Set(); // "SRC|t<tabMeetingId>" / "SRC|r<rsMeetingId>"
+    for (const x of rows) {
+      if (x.tabMeetingId) meetings.add(`${x.sourceId}|t${x.tabMeetingId}`);
+      if (x.rsMeetingId) meetings.add(`${x.sourceId}|r${x.rsMeetingId}`);
+      if (!(x.results || []).some((r) => r.finishPosition > 0)) continue;
+      if (x.tabMeetingId) races.add(`${x.sourceId}|t${x.tabMeetingId}|${x.eventNumber}`);
+      if (x.rsMeetingId) races.add(`${x.sourceId}|r${x.rsMeetingId}|${x.eventNumber}`);
+    }
+    return { races, meetings };
+  });
+}
+async function attachResultSources(docs, dateStr) {
+  if (dateStr > todayStr()) return;
+  const eligible = docs.filter((d) => !d.resultString && !d.isAbandoned && !d.isTrail && (d.tabMeetingId || d.rsMeetingId));
+  if (!eligible.length) return;
+  let idx;
+  try {
+    idx = await loadResultSourceIndex(dateStr);
+  } catch (err) {
+    console.warn(`[race-dashboard] WARNING: could not read result sources for ${dateStr}: ${err.message} -- no reason shown for missing results`);
+    return;
+  }
+  for (const d of eligible) {
+    const has = (src) => (d.tabMeetingId && idx.races.has(`${src}|t${d.tabMeetingId}|${d.rNo}`)) || (d.rsMeetingId && idx.races.has(`${src}|r${d.rsMeetingId}|${d.rNo}`));
+    const inMeeting = (src) => (d.tabMeetingId && idx.meetings.has(`${src}|t${d.tabMeetingId}`)) || (d.rsMeetingId && idx.meetings.has(`${src}|r${d.rsMeetingId}`));
+    d.resultSources = { ras: Boolean(has('RAS')), srp: Boolean(has('SRP')), rasMeeting: Boolean(inMeeting('RAS')), srpMeeting: Boolean(inMeeting('SRP')) };
+  }
+}
+
 async function loadRaceDocs(dateStr, includeTrials) {
   const client = await getClient();
   // NOTE: no longer filtering out isAbandoned here -- the dashboard now has
@@ -2842,7 +2885,7 @@ async function loadRaceDocs(dateStr, includeTrials) {
     doc.rsMeetingId = extras ? extras.rsMeetingId : null;
     doc.tabMeetingId = extras ? extras.tabMeetingId : null;
   }
-  await Promise.all([attachFormLineStatus(docs, { light: true }), attachVideoStatus(docs, dateStr), attachSpeedMapStatus(docs, dateStr), attachScratchingStatus(docs, dateStr), fillFinishPositions(docs)]);
+  await Promise.all([attachFormLineStatus(docs, { light: true }), attachVideoStatus(docs, dateStr), attachSpeedMapStatus(docs, dateStr), attachScratchingStatus(docs, dateStr), fillFinishPositions(docs), attachResultSources(docs, dateStr)]);
   attachRunnersCheck(docs);
   attachIntegrityChecks(docs, dateStr);
   return docs;

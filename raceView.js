@@ -59,6 +59,23 @@ const STATUS_LABELS = {
 // result (31 Oct 2026, per Dinesh: 20 minutes; 1 hour since 6 Nov 2026 --
 // races can start later than scheduled); RESULTS_LATE_MIN overrides.
 const RESULTS_LATE_MIN = Number(process.env.RESULTS_LATE_MIN || 60);
+// Why a result is missing (29 Dec 2026, per Dinesh: results come from two sources,
+// RAS and SRP, and when one doesn't deliver the result is updated by hand, so
+// say which one is missing). `s` = { ras, srp, rasMeeting, srpMeeting } from the
+// server; *Meeting says the source has other races of this meeting, so a source
+// with nothing at all for the meeting is not blamed as "missing" but "no results
+// for this meeting".
+function resultSourceReason(s) {
+  if (!s) return '';
+  const part = (has, hasMeeting, name) => (has ? `${name} has it` : hasMeeting ? `${name} is missing it` : `${name} has nothing for this meeting`);
+  if (s.ras && s.srp) return ' · both RAS and SRP have it, so it did not reach our race (sync gap)';
+  if (!s.ras && !s.srp) {
+    if (!s.rasMeeting && !s.srpMeeting) return ' · neither RAS nor SRP has any result for this meeting yet';
+    if (s.rasMeeting && s.srpMeeting) return ' · neither RAS nor SRP has this race yet';
+    return ` · ${part(false, s.rasMeeting, 'RAS')}, ${part(false, s.srpMeeting, 'SRP')}`;
+  }
+  return ` · ${part(s.ras, s.rasMeeting, 'RAS')}, ${part(s.srp, s.srpMeeting, 'SRP')}`;
+}
 // Countries whose meetings skip race numbers on purpose (Missing race check).
 const RACE_GAP_EXEMPT = new Set(['FR', 'FRA', 'FRANCE']);
 // Every issue field of a schedule race, emptied -- what an abandoned race
@@ -68,7 +85,7 @@ const PEDIGREE_TEXT = /^(Sire|Dam) (Missing|Mismatched)/;
 const ABANDONED_QUIET = {
   missingJockeyCount: 0, duplicateJockeyCount: 0, tabIssueCount: 0, missingTrainerCount: 0, missingFormCount: 0,
   ageIssueCount: 0, missingRunnerCommentCount: 0, missingRaceComment: false, scratchedInComment: [], commentTabWrong: [],
-  commentChecks: [], commentVersionIssues: [], missingVideo: false, missingSpeedMap: false, missingScratching: false,
+  commentChecks: [], commentVersionIssues: [], missingVideo: false, missingSpeedMap: false, missingScratching: false, resultSources: null,
   missingScratchingNames: [], runnerMismatch: false, runnerMismatchCount: 0, runnerPedigreeCount: 0, runnerCheckLines: [], timeMismatch: null,
   integrityChecks: [],
 };
@@ -597,6 +614,10 @@ function buildSchedule(docs, dateStr) {
       // yet" (21 Sep 2026, per Dinesh, re: a Greyhound race with no Speed
       // Map tab even though the source had data for it).
       missingSpeedMap: Boolean(doc.missingSpeedMap),
+      // `resultSources` (29 Dec 2026): which of the two result sources (RAS, SRP)
+      // already have this race, attached server-side (attachResultSources) only
+      // for races without a result; used for the "Results Missing" reason.
+      resultSources: doc.resultSources || null,
       // `missingScratching`/`missingScratchingNames` are attached server-side
       // (attachScratchingStatus) for every discipline, when the external
       // scratchings feed lists a runner as scratched that our own race doc
@@ -643,7 +664,7 @@ function buildSchedule(docs, dateStr) {
     for (const rNo of raceNos) {
       const {
         id, clock, startUtc, rClass, rPrizeMoney, sourceMissingRaces, sourceMissingFrom, sourceAbandoned, missingJockeyCount, pendingJockeyCount, duplicateJockeyCount, tabIssueCount,
-        missingTrainerCount, missingFormCount, ageIssueCount, missingRunnerCommentCount, missingRaceComment, scratchedInComment, commentTabWrong, commentChecks, commentVersionIssues, status, resultString, isTrial, missingVideo, videoUrl, missingSpeedMap,
+        missingTrainerCount, missingFormCount, ageIssueCount, missingRunnerCommentCount, missingRaceComment, scratchedInComment, commentTabWrong, commentChecks, commentVersionIssues, status, resultString, isTrial, missingVideo, videoUrl, missingSpeedMap, resultSources,
         missingScratching, missingScratchingNames, runnerMismatch, runnerMismatchCount, runnerPedigreeCount, runnerCheckLines, timeMismatch, integrityChecks,
       } = g.races.get(rNo);
 
@@ -712,6 +733,7 @@ function buildSchedule(docs, dateStr) {
             missingVideo,
             videoUrl,
             missingSpeedMap,
+            resultSources,
             missingScratching,
             missingScratchingNames,
             runnerMismatch,
@@ -760,7 +782,8 @@ function buildSchedule(docs, dateStr) {
         const late = minsSince != null && minsSince >= RESULTS_LATE_MIN;
         race.missingResult = !hasResult && race.status !== 'abandoned' && !race.isTrial && (laterHasResult || late);
         race.missingResultText = !race.missingResult ? null
-          : laterHasResult ? 'no results yet, a later race already has them' : `no results ${minsSince} min after its scheduled time`;
+          : (laterHasResult ? 'no results yet, a later race already has them' : `no results ${minsSince} min after its scheduled time`)
+            + resultSourceReason(race.resultSources);
         if (hasResult) laterHasResult = true;
       }
     }
