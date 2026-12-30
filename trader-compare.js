@@ -107,13 +107,13 @@ function traderStatusKind(v) {
   if (!s) return 'unknown';
   if (/ABAND|ABEND|CANCEL/.test(s)) return 'abandoned';
   if (/RESULT|FINAL|INTERIM|PAID|SETTLED/.test(s)) return 'resulted';
-  if (/CLOSE|OFF|RUNNING|SUSP|POST|PARAD|BEHIND|JUMP|BARRIER/.test(s)) return 'closed';
+  if (/CLOSE|OFF|RUNNING|SUSP|POST|PARAD|BEHIND|JUMP|BARRIER|GOING/.test(s)) return 'closed';
   if (/OPEN/.test(s)) return 'open';
   return 'unknown';
 }
 function ourStatusKind(doc) {
   if (doc.isAbandoned || /ABAND/i.test(String(doc.rStatus || ''))) return 'abandoned';
-  if (doc.resultString) return 'resulted';
+  if (doc.resultString || /^RESULT/i.test(String(doc.rStatus || ''))) return 'resulted';
   if (/^CLOSE/i.test(String(doc.rStatus || ''))) return 'closed';
   return 'open';
 }
