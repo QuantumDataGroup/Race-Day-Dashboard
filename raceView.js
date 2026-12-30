@@ -1580,6 +1580,7 @@ const ADMIN_TEMPLATE = fs.readFileSync(path.join(__dirname, 'views', 'admin.html
 const ADMIN_DENIED_TEMPLATE = fs.readFileSync(path.join(__dirname, 'views', 'admin-denied.html'), 'utf8');
 const CHANGES_TEMPLATE = fs.readFileSync(path.join(__dirname, 'views', 'changes.html'), 'utf8');
 const SYSTEM_HEALTH_TEMPLATE = fs.readFileSync(path.join(__dirname, 'views', 'system-health.html'), 'utf8');
+const TRADER_FEED_TEMPLATE = fs.readFileSync(path.join(__dirname, 'views', 'trader-feed.html'), 'utf8');
 const MISSING_MEETINGS_TEMPLATE = fs.readFileSync(path.join(__dirname, 'views', 'missing-meetings.html'), 'utf8');
 const COMMENT_CHECKS_TEMPLATE = fs.readFileSync(path.join(__dirname, 'views', 'comment-checks.html'), 'utf8');
 const OVERVIEW_TEMPLATE = fs.readFileSync(path.join(__dirname, 'views', 'overview.html'), 'utf8');
@@ -1626,6 +1627,8 @@ function renderUserBlock(username, access) {
 const ADMIN_SECTIONS = [
   { key: 'activity', href: '/admin', icon: 'fa-users', label: 'User Activity' },
   { key: 'health', href: '/system-health', icon: 'fa-heart-pulse', label: 'System Health' },
+  // Same permission as System Health (30 Dec 2026): the Trader's pushes against our data.
+  { key: 'health', id: 'trader', href: '/trader-feed', icon: 'fa-scale-balanced', label: 'Trader Feed' },
   { key: 'changes', href: '/changes', icon: 'fa-clock-rotate-left', label: 'Data Changes' },
   { key: 'missing', href: '/missing-meetings', icon: 'fa-triangle-exclamation', label: 'Missing Data' },
   // Given like the others since 28 Oct 2026 (master admins only before).
@@ -1633,7 +1636,7 @@ const ADMIN_SECTIONS = [
 ];
 function renderAdminTabs(active, access) {
   return `<nav class="adm-tabs" aria-label="Admin sections">${ADMIN_SECTIONS.filter((s) => access && access[s.key]).map((s) =>
-    `<a class="adm-tab${s.key === active ? ' on' : ''}" href="${s.href}"${s.key === active ? ' aria-current="page"' : ''}><i class="fa-solid ${s.icon}"></i> ${s.label}</a>`).join('')}</nav>`;
+    `<a class="adm-tab${(s.id || s.key) === active ? ' on' : ''}" href="${s.href}"${(s.id || s.key) === active ? ' aria-current="page"' : ''}><i class="fa-solid ${s.icon}"></i> ${s.label}</a>`).join('')}</nav>`;
 }
 
 function renderAdminPage(options = {}) {
@@ -1650,6 +1653,10 @@ function renderChangesPage(options = {}) {
 
 function renderSystemHealthPage(options = {}) {
   return renderTemplate(SYSTEM_HEALTH_TEMPLATE, { USERNAME_BLOCK: renderUserBlock(options.username, options.access), ADMIN_TABS_HTML: renderAdminTabs('health', options.access) });
+}
+
+function renderTraderFeedPage(options = {}) {
+  return renderTemplate(TRADER_FEED_TEMPLATE, { USERNAME_BLOCK: renderUserBlock(options.username, options.access), ADMIN_TABS_HTML: renderAdminTabs('trader', options.access) });
 }
 
 function renderMissingMeetingsPage(options = {}) {
@@ -2323,7 +2330,7 @@ module.exports = {
   countMissingTrainers,
   buildIssuesReport, issuesReportToCsv, buildMeetingDetailsReport, meetingDetailsReportToCsv, reportHasJockey, deriveRaceStatus,
   buildMeetingsListReport, meetingsListReportToCsv,
-  renderMeetingsListPage, groupDocsByDate, buildMeetingsListRowsForRange, renderAdminPage, renderAdminDeniedPage, renderChangesPage, renderSystemHealthPage, renderMissingMeetingsPage, renderCommentChecksPage,
+  renderMeetingsListPage, groupDocsByDate, buildMeetingsListRowsForRange, renderAdminPage, renderAdminDeniedPage, renderChangesPage, renderSystemHealthPage, renderTraderFeedPage, renderMissingMeetingsPage, renderCommentChecksPage,
   renderOverviewPage, renderTicketsPage, raceIssueList, collectIssues, ISSUE_LABELS,
   MISSING_JOCKEY_BORDER_THRESHOLD, MISSING_FORM_BORDER_THRESHOLD, MAX_EXPECTED_HORSE_AGE, GAP_THRESHOLD_MIN, DISCIPLINE_ORDER, STATUS_ORDER, STATUS_LABELS,
 };

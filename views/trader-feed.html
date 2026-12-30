@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Race Day Dashboard - Trader Feed</title>
+<link rel="icon" type="image/png" href="/logo.png">
+<link rel="stylesheet" href="/styles.css?v={{STYLES_VERSION}}">
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="theme-color" content="#121a27">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="RacingHub">
+<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+<script src="/app.js?v={{STYLES_VERSION}}" defer></script>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+</head>
+<body>
+  <header class="app-header">
+    <div class="app-header-left">
+      <a class="brand" href="/">
+        <img src="/logo.png" class="brand-icon" alt="RacingHub logo">
+        <div class="brand-text">
+          <span class="brand-name">RACING<span class="brand-name-accent">HUB</span></span>
+          <span class="brand-subtitle">Admin</span>
+        </div>
+      </a>
+    </div>
+    <div class="app-header-right">
+      <a class="meetings-list-link" href="/"><i class="fa-solid fa-arrow-left"></i> Back to dashboard</a>
+      <button type="button" class="theme-toggle" id="themeToggle" onclick="toggleTheme()"><i class="fa-solid fa-sun"></i> Light</button>
+      {{USERNAME_BLOCK}}
+    </div>
+  </header>
+
+  <main class="adm-main">
+    {{ADMIN_TABS_HTML}}
+    <div class="adm-page-head">
+      <div>
+        <h1>Trader Feed</h1>
+        <p>What the Trader pushed for each race, checked against our own data: scratchings, race status and results. Refreshes every 30 seconds.</p>
+      </div>
+      <button type="button" class="adm-btn" id="refreshBtn"><i class="fa-solid fa-rotate"></i> Refresh</button>
+    </div>
+
+    <p class="adm-error" id="loadError" hidden></p>
+
+    <section class="adm-tiles mm-tiles mm-tiles-5" aria-label="Trader feed summary">
+      <div class="adm-tile"><small>Trader races</small><b id="tRaces">-</b><span id="tRacesSub">sent for this date</span></div>
+      <div class="adm-tile adm-warn"><small>Scratchings differ</small><b id="tScr">-</b><span id="tScrSub">races</span></div>
+      <div class="adm-tile adm-warn"><small>Status differs</small><b id="tStat">-</b><span id="tStatSub">races</span></div>
+      <div class="adm-tile adm-warn"><small>Results differ</small><b id="tRes">-</b><span id="tResSub">races</span></div>
+      <div class="adm-tile adm-warn"><small>Not matched</small><b id="tNone">-</b><span id="tNoneSub">Trader races we cannot find</span></div>
+    </section>
+
+    <div class="adm-filters chg-filters" role="group" aria-label="Trader feed filters">
+      <label for="fDate">Date</label>
+      <select id="fDate"></select>
+      <label for="fShow">Show</label>
+      <select id="fShow">
+        <option value="">Everything</option>
+        <option value="diff">Any difference</option>
+        <option value="scratch">Scratchings differ</option>
+        <option value="status">Status differs</option>
+        <option value="result">Results differ</option>
+        <option value="none">Not matched</option>
+      </select>
+      <label for="fDisc">Code</label>
+      <select id="fDisc"><option value="">All</option><option value="T">Thoroughbred</option><option value="H">Harness</option><option value="G">Greyhound</option></select>
+      <input type="search" id="fText" placeholder="Search meeting..." aria-label="Search meeting">
+      <span class="mm-source" id="fInfo"></span>
+    </div>
+
+    <section class="adm-card">
+      <p class="os-note" id="tNote">Loading...</p>
+      <div class="adm-table-wrap">
+        <table class="adm-table" id="tTable">
+          <thead><tr><th>Meeting</th><th>Race</th><th>Scratchings</th><th>Status</th><th>Result</th><th>Trader messages</th><th></th></tr></thead>
+          <tbody id="tBody"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+<script>
+(function () {
+  var data = null;
+  var openRaw = {};
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+  function $(id) { return document.getElementById(id); }
+  function ago(iso) {
+    if (!iso) return '-';
+    var s = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 1000));
+    return s < 60 ? s + ' s' : s < 3600 ? Math.round(s / 60) + ' min' : Math.round(s / 3600) + ' h';
+  }
+  function pill(state, text) {
+    var cls = state === 'ok' ? 'sh-ok' : state === 'diff' ? 'sh-bad' : state === 'soft' ? 'sh-warn' : 'sh-off';
+    return '<span class="sh-pill ' + cls + '"><i></i>' + esc(text) + '</span>';
+  }
+  function list(a) { return a && a.length ? a.join(', ') : 'none'; }
+
+  function scratchCell(r) {
+    var s = r.scratch;
+    if (s.state === 'na') return pill('na', 'No data') + '<div class="os-sub">' + esc(s.note || '') + '</div>';
+    var out;
+    if (s.state === 'ok') out = pill('ok', 'Same') + '<div class="os-sub">Scratched: ' + esc(list(s.trader)) + '</div>';
+    else {
+      out = pill('diff', 'Differs');
+      if (s.onlyTrader.length) out += '<div class="os-sub">Trader only: ' + esc(list(s.onlyTrader)) + '</div>';
+      if (s.onlyOurs.length) out += '<div class="os-sub">Ours only: ' + esc(list(s.onlyOurs)) + '</div>';
+    }
+    if (s.suspended && s.suspended.length) out += '<div class="os-sub">Suspended (Trader): ' + esc(list(s.suspended)) + '</div>';
+    if (s.notInOurs && s.notInOurs.length) out += '<div class="os-sub">Not in our field: ' + esc(list(s.notInOurs)) + '</div>';
+    if (s.notInTrader && s.notInTrader.length) out += '<div class="os-sub">Not in Trader field: ' + esc(list(s.notInTrader)) + '</div>';
+    return out;
+  }
+  function statusCell(r) {
+    var s = r.status;
+    if (s.state === 'na') return pill('na', 'No data') + '<div class="os-sub">' + esc(s.note || '') + '</div>';
+    var txt = s.state === 'ok' ? 'Same' : s.state === 'diff' ? 'Differs' : 'Different (timing?)';
+    return pill(s.state, txt) + '<div class="os-sub">Trader: ' + esc(s.trader || '-') + (s.suspended ? ' (betting suspended)' : '') + '<br>Ours: ' + esc(s.ours || '-') + '</div>';
+  }
+  function resultCell(r) {
+    var s = r.result;
+    if (s.state === 'na') return pill('na', 'No data') + '<div class="os-sub">' + esc(s.note || '') + '</div>';
+    var txt = s.state === 'ok' ? 'Same' : s.state === 'diff' ? 'Differs' : 'Different (interim?)';
+    return pill(s.state, txt) + '<div class="os-sub">Trader: ' + esc(s.trader || '-') + ' ' + esc(s.resultStatus || '') + (s.amended ? ' (amended)' : '') + '<br>Ours: ' + esc(s.ours || '-') + (s.note ? '<br>' + esc(s.note) : '') + '</div>';
+  }
+  function seenCell(r) {
+    var t = r.seen || {};
+    return ['PRICE', 'STATUS', 'RESULT', 'CONDITIONS'].map(function (k) { return t[k] ? k + ' ' + ago(t[k]) : ''; }).filter(Boolean).join('<br>') || '-';
+  }
+  function hasDiff(r, k) { return r.match === 'ok' && r[k].state === 'diff'; }
+
+  function visible(r) {
+    var show = $('fShow').value, disc = $('fDisc').value, q = $('fText').value.trim().toLowerCase();
+    if (disc && String(r.ourDiscipline || r.discipline || '').toUpperCase() !== disc) return false;
+    if (q && (String(r.meeting || '') + ' ' + String(r.course || '')).toLowerCase().indexOf(q) < 0) return false;
+    if (show === 'none') return r.match !== 'ok';
+    if (show === 'scratch') return hasDiff(r, 'scratch');
+    if (show === 'status') return hasDiff(r, 'status');
+    if (show === 'result') return hasDiff(r, 'result');
+    if (show === 'diff') return r.match !== 'ok' || hasDiff(r, 'scratch') || hasDiff(r, 'status') || hasDiff(r, 'result');
+    return true;
+  }
+  function weight(r) {
+    if (r.match !== 'ok') return 0;
+    return hasDiff(r, 'scratch') || hasDiff(r, 'status') || hasDiff(r, 'result') ? 1 : 2;
+  }
+
+  function render() {
+    if (!data) return;
+    var s = data.summary;
+    $('tRaces').textContent = s.traderRaces;
+    $('tRacesSub').textContent = s.matched + ' matched to our races · ' + data.ourRaces + ' races of ours';
+    $('tScr').textContent = s.scratch.diff; $('tScrSub').textContent = 'of ' + s.scratch.checked + ' checked';
+    $('tStat').textContent = s.status.diff; $('tStatSub').textContent = 'of ' + s.status.checked + ' checked' + (s.status.soft ? ' · ' + s.status.soft + ' timing' : '');
+    $('tRes').textContent = s.result.diff; $('tResSub').textContent = 'of ' + s.result.checked + ' checked' + (s.result.soft ? ' · ' + s.result.soft + ' interim' : '');
+    $('tNone').textContent = s.notMatched;
+    $('tNoneSub').textContent = s.traderRaces ? 'Trader races we cannot find' : 'nothing received yet';
+    $('tNote').textContent = s.traderRaces
+      ? 'Our races with nothing from the Trader yet: ' + s.ourWithoutTrader + '. A race matches on date, course name and race number (code and country narrow it down when needed).'
+      : 'Nothing has arrived from the Trader for this date yet. When the live feed is on, the races show here.';
+    var rows = data.races.filter(visible).sort(function (a, b) {
+      return weight(a) - weight(b) || String(a.meeting || a.course).localeCompare(String(b.meeting || b.course)) || a.rNo - b.rNo;
+    });
+    $('fInfo').textContent = rows.length + ' of ' + data.races.length + ' races shown';
+    var html = '';
+    rows.forEach(function (r) {
+      var id = 'raw_' + r.guid.replace(/[^A-Za-z0-9]/g, '_');
+      var btn = '<button type="button" class="adm-btn" data-raw="' + esc(r.guid) + '" data-id="' + id + '">View</button>';
+      if (r.match !== 'ok') {
+        html += '<tr><td>' + esc(r.course) + '<div class="os-sub">' + esc(r.country) + (r.discipline ? ' · ' + esc(r.discipline) : '') + '</div></td><td>R' + r.rNo + '</td>' +
+          '<td colspan="3">' + pill('diff', r.match === 'ambiguous' ? 'Several of ours match' : 'Not matched') + '<div class="os-sub">' + (r.match === 'ambiguous' ? r.candidates + ' races of ours have this course and number' : 'No race of ours with this date, course name and number') + ' (' + esc(r.guid) + ')</div></td>' +
+          '<td>' + seenCell(r) + '</td><td>' + btn + '</td></tr>';
+      } else {
+        html += '<tr><td>' + esc(r.meeting) + '<div class="os-sub">' + esc(r.ourCountry || '') + (r.ourDiscipline ? ' · ' + esc(r.ourDiscipline) : '') + '</div></td><td>R' + r.rNo + '</td><td>' + scratchCell(r) + '</td><td>' + statusCell(r) + '</td><td>' + resultCell(r) + '</td><td>' + seenCell(r) + '</td><td>' + btn + '</td></tr>';
+      }
+      html += '<tr class="tf-raw" id="' + id + '"' + (openRaw[r.guid] ? '' : ' hidden') + '><td colspan="7">' + (openRaw[r.guid] || '') + '</td></tr>';
+    });
+    $('tBody').innerHTML = html || '<tr><td colspan="7" class="os-sub">No races to show.</td></tr>';
+  }
+
+  function rawHtml(j) {
+    var m = j.messages || {};
+    var out = '';
+    var price = m.PRICE && m.PRICE.payload && m.PRICE.payload.Race && m.PRICE.payload.Race.Runners;
+    if (price) {
+      out += '<b>PRICE</b> (received ' + ago(m.PRICE.at) + ' ago, Sequence ' + esc(m.PRICE.seq) + ')<table class="os-table"><thead><tr><th>Tab</th><th>Runner</th><th>Scratched</th><th>Suspended</th><th>Win</th><th>Place</th></tr></thead><tbody>' +
+        price.map(function (x) { return '<tr><td>' + esc(x.TabNo) + '</td><td>' + esc(x.HorseName) + '</td><td>' + (x.Scratched ? 'yes' : '') + '</td><td>' + (x.Suspended ? 'yes' : '') + '</td><td>' + esc(x.WinOdds == null ? '-' : x.WinOdds) + '</td><td>' + esc(x.PlaceOdds == null ? '-' : x.PlaceOdds) + '</td></tr>'; }).join('') + '</tbody></table>';
+    }
+    ['STATUS', 'RESULT', 'CONDITIONS'].forEach(function (k) {
+      if (m[k]) out += '<p><b>' + k + '</b> (received ' + ago(m[k].at) + ' ago, Sequence ' + esc(m[k].seq) + ')</p><pre class="tf-pre">' + esc(JSON.stringify(m[k].payload.Race, null, 1)) + '</pre>';
+    });
+    return out || 'No messages.';
+  }
+  $('tBody').addEventListener('click', function (e) {
+    var b = e.target.closest('button[data-raw]');
+    if (!b) return;
+    var guid = b.getAttribute('data-raw'), row = $(b.getAttribute('data-id'));
+    if (openRaw[guid]) { delete openRaw[guid]; row.hidden = true; return; }
+    row.hidden = false; row.firstChild.textContent = 'Loading...';
+    fetch('/api/admin/trader-compare/race?guid=' + encodeURIComponent(guid))
+      .then(function (res) { return res.json().then(function (j) { if (!res.ok) throw new Error(j.error || 'Failed'); return j; }); })
+      .then(function (j) { openRaw[guid] = rawHtml(j); row.firstChild.innerHTML = openRaw[guid]; })
+      .catch(function (err) { row.firstChild.textContent = 'Could not load: ' + err.message; });
+  });
+
+  function fillDates(today) {
+    var sel = $('fDate');
+    if (sel.options.length) return;
+    function shift(d, n) { return new Date(Date.parse(d + 'T00:00:00Z') + n * 86400000).toISOString().slice(0, 10); }
+    [[-1, 'Yesterday'], [0, 'Today'], [1, 'Tomorrow'], [2, 'Day after tomorrow']].forEach(function (x) {
+      var d = shift(today, x[0]);
+      var o = document.createElement('option'); o.value = d; o.textContent = x[1] + ' (' + d + ')'; sel.appendChild(o);
+    });
+    sel.value = today;
+  }
+  function load() {
+    var d = $('fDate').value;
+    $('loadError').hidden = true;
+    return fetch('/api/admin/trader-compare' + (d ? '?date=' + encodeURIComponent(d) : ''))
+      .then(function (res) { return res.json().then(function (j) { if (!res.ok) throw new Error(j.error || 'Failed'); return j; }); })
+      .then(function (j) { data = j; fillDates(j.date); if (!d) $('fDate').value = j.date; render(); })
+      .catch(function (err) { $('loadError').textContent = 'Could not load: ' + err.message; $('loadError').hidden = false; });
+  }
+  ['fShow', 'fDisc'].forEach(function (id) { $(id).addEventListener('change', render); });
+  $('fText').addEventListener('input', render);
+  $('fDate').addEventListener('change', function () { openRaw = {}; load(); });
+  $('refreshBtn').addEventListener('click', load);
+  load();
+  setInterval(load, 30000);
+})();
+</script>
+</body>
+</html>
