@@ -100,7 +100,7 @@ const {
   slugify, countrySlug, raceUrl, DISCIPLINE_SLUGS,
   buildMeetingDetailsReport, meetingDetailsReportToCsv, reportHasJockey, buildMeetingsListReport, meetingsListReportToCsv, disciplineLabel,
   renderMeetingsListPage, groupDocsByDate, buildMeetingsListRowsForRange, parseClock, deriveRaceStatus,
-  renderAdminPage, renderAdminDeniedPage, renderChangesPage, renderSystemHealthPage, renderMissingMeetingsPage, renderCommentChecksPage,
+  renderAdminPage, renderAdminDeniedPage, renderChangesPage, renderSystemHealthPage, renderTraderFeedPage, renderMissingMeetingsPage, renderCommentChecksPage,
   renderOverviewPage, renderTicketsPage, collectIssues, ISSUE_LABELS,
 } = require('./raceView');
 const { createIssueTracker, priorityFor } = require('./issue-tracker');
@@ -792,7 +792,7 @@ function waitAtMost(promise, ms) {
 const SCRAPE_QUIET_WARN_MS = 60 * 60 * 1000;
 const CHANGE_CHECK_LATE_MS = 6 * 60 * 1000;
 // Files only read at startup: uploading a newer one needs a restart.
-const RESTART_FILES = ['server.js', 'raceView.js', 'auth-store.js', 'activity-log.js', 'change-tracker.js', 'views/dashboard.html', 'views/admin.html', 'views/changes.html', 'views/system-health.html'];
+const RESTART_FILES = ['server.js', 'raceView.js', 'auth-store.js', 'activity-log.js', 'change-tracker.js', 'views/dashboard.html', 'views/admin.html', 'views/changes.html', 'views/system-health.html', 'views/trader-feed.html', 'trader-feed.js', 'trader-compare.js'];
 let healthCache = null;
 
 function ageText(ms) {
@@ -886,25 +886,22 @@ async function runHealthChecks() {
     r.ok ? `${r.ms > FEED_SLOW_MS ? 'Slow (over 20 s) · ' : ''}${r.value} ${unit} today` : r.error);
   feed('speedmap', 'Speed Map feed', speed, 'rows');
   feed('scratchings', 'Scratchings feed', scratch, 'meetings');
-  // Trader feed (29 Dec 2026): the Trader's pushes, one URL per bookmaker. They push
-  // on change with no heartbeat, so "quiet" is only a warning after 30 minutes.
+  // Trader feed (29 Dec 2026): the Trader's pushes. They push on change with no
+  // heartbeat, so "quiet" is only a warning after 30 minutes.
   {
-    const books = traderFeed.summary();
-    const si = traderFeed.secretInfo();
-    if (!traderFeed.hasSecret() && !books.length) {
-      add('trader-feed', 'Trader feed (bookmakers)', 'off', 'Not set up yet', 'The master admin makes the secret under Setup, then it goes to the Trader developer with the bookmaker URLs');
-    } else if (!books.length) {
-      const t = traderFeed.testInfo();
-      if (t) add('trader-feed', 'Trader feed (bookmakers)', 'warn', 'Test message received', `The Trader's test message arrived ${ageText(now - Date.parse(t.at))} (key accepted); waiting for the live races`);
-      else add('trader-feed', 'Trader feed (bookmakers)', 'warn', 'Waiting for the first push', 'The secret is set; nothing has arrived from the Trader yet');
+    const got = traderFeed.overall();
+    const t = traderFeed.testInfo();
+    if (!traderFeed.hasSecret() && !got) {
+      add('trader-feed', 'Trader feed', 'off', 'Not set up yet', 'The master admin makes the secret under Setup, then it goes to the Trader developer with the address');
+    } else if (!got) {
+      if (t) add('trader-feed', 'Trader feed', 'warn', 'Test message received', `The Trader's test message arrived ${ageText(now - Date.parse(t.at))} (key accepted); waiting for the live races`);
+      else add('trader-feed', 'Trader feed', 'warn', 'Waiting for the first push', 'The secret is set; nothing has arrived from the Trader yet');
     } else {
-      const quiet = books.filter((b) => now - Date.parse(b.lastAt) > 30 * 60 * 1000);
-      const rejected = books.filter((b) => b.lastRejectedAt && now - Date.parse(b.lastRejectedAt) < 60 * 60 * 1000);
-      add('trader-feed', 'Trader feed (bookmakers)', quiet.length || rejected.length ? 'warn' : 'ok',
-        `${books.length} bookmaker${books.length === 1 ? '' : 's'}`,
-        books.map((b) => `${b.name}: ${ageText(now - Date.parse(b.lastAt))}`).join(' · ') +
-        (quiet.length ? ` · quiet for over 30 min: ${quiet.map((b) => b.name).join(', ')}` : '') +
-        (rejected.length ? ` · bad messages in the last hour: ${rejected.map((b) => `${b.name} (${b.lastRejectedReason})`).join(', ')}` : ''));
+      const quiet = now - Date.parse(got.lastAt) > 30 * 60 * 1000;
+      const rejected = got.lastRejectedAt && now - Date.parse(got.lastRejectedAt) < 60 * 60 * 1000;
+      const types = ['PRICE', 'STATUS', 'RESULT', 'CONDITIONS'].map((k) => `${k} ${(got.byType[k] || {}).count || 0}`).join(' · ');
+      add('trader-feed', 'Trader feed', quiet || rejected ? 'warn' : 'ok', `Last message ${ageText(now - Date.parse(got.lastAt))}`,
+        `${got.races} races · ${types}` + (quiet ? ' · quiet for over 30 min' : '') + (rejected ? ` · bad message in the last hour (${got.lastRejectedReason})` : ''));
     }
   }
   const runnersLast = runnersCheckState.lastRunAt ? Date.parse(runnersCheckState.lastRunAt) : null;
@@ -4052,28 +4049,25 @@ app.use(session({
   store: new FileSessionStore({ file: path.join(ACTIVITY_LOG_DIR, 'sessions.json') }),
 }));
 // Trader feed receiver (29 Dec 2026, per Dinesh; trader-feed.js): the Trader's
-// system pushes what it sends to each bookmaker, one URL per bookmaker. It sits
+// system pushes what it sends out, to one address. It sits
 // ABOVE the login gate (the sender has no login) and is protected by the shared
 // secret instead: X-Signature (HMAC-SHA256 of the raw body), Bearer or X-Api-Key.
 // Answers fast (the sender waits 5 s). The body and the secret are never logged.
 const { createTraderFeed } = require('./trader-feed');
+const traderCompare = require('./trader-compare');
 const traderFeed = createTraderFeed({ dir: ACTIVITY_LOG_DIR, envSecret: process.env.TRADER_FEED_SECRET });
 // A redeploy stops the container with SIGTERM: write what was received first.
 for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => { try { traderFeed.save(); } catch (err) { /* nothing more to do */ } process.exit(0); });
 // HEAD on the same address: the sender uses it to see we are back after a failure (no key needed, nothing is revealed).
-app.head(['/api/trader-feed', '/api/trader-feed/:bookmaker'], (req, res) => res.sendStatus(200));
-app.post(['/api/trader-feed', '/api/trader-feed/:bookmaker'], express.raw({ type: () => true, limit: '2mb' }), (req, res) => {
+app.head('/api/trader-feed', (req, res) => res.sendStatus(200));
+app.post('/api/trader-feed', express.raw({ type: () => true, limit: '2mb' }), (req, res) => {
   const raw = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
   const auth = traderFeed.verify(raw, req.headers);
   if (auth === 'no-secret') return res.status(503).json({ error: 'The trader feed is not set up yet' });
   if (auth !== 'ok') return res.status(401).json({ error: 'Wrong or missing signature / key' });
-  // No name in the address or an X-Bookmaker header (the Trader's single-address setup): the stream is called "trader".
-  const named = req.params.bookmaker || req.headers['x-bookmaker'];
-  const bookmaker = named ? traderFeed.cleanBookmaker(named) : 'trader';
-  if (!bookmaker) return res.status(400).json({ error: 'Bookmaker name not valid: use letters, digits, - or _ (2 to 40 characters)' });
   let payload;
   try { payload = JSON.parse(raw.toString('utf8')); } catch (err) { return res.status(400).json({ error: 'The body is not valid JSON' }); }
-  const r = traderFeed.ingest(bookmaker, payload);
+  const r = traderFeed.ingest(payload);
   if (r.result === 'rejected') return res.status(422).json({ error: r.reason });
   res.json({ ok: true, result: r.result });
 });
@@ -4611,8 +4605,41 @@ app.post('/api/admin/feed-key', requireWork, async (req, res) => {
 });
 // --- Trader feed admin (29 Dec 2026): master admin makes the secret, everyone with
 // the Health permission sees what arrived. The secret is returned once, when made.
+// Trader feed compare page (30 Dec 2026, per Dinesh): what the Trader pushed vs our own data.
+app.get('/trader-feed', requirePermission('health'), (req, res) => {
+  res.send(renderTraderFeedPage({ username: req.session.username, access: accessOf(req) }));
+});
+function traderCompareDate(q) {
+  const d = String(q || '').trim() || todayStr();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) return null;
+  return d;
+}
+app.get('/api/admin/trader-compare', requirePermission('health'), async (req, res) => {
+  const date = traderCompareDate(req.query.date);
+  if (!date) return res.status(400).json({ error: 'date must be YYYY-MM-DD' });
+  try {
+    const docs = await cached(`trader-compare-docs|${date}`, 30 * 1000, 2 * 60 * 1000, async () => (await getClient()).db().collection('races')
+      .find({ rDate: date, isHidden: { $ne: true }, isTrail: false })
+      .project({ rCourse: 1, rCourseDisplayName: 1, rCountry: 1, rDiscipline: 1, rNo: 1, rDate: 1, rStatus: 1, isAbandoned: 1, resultString: 1, rScheduleTimeUTC: 1, rScheduleTime: 1, 'runners.tabNo': 1, 'runners.isScratched': 1 })
+      .toArray());
+    const msgs = traderFeed.races(date);
+    const out = traderCompare.compareDay(msgs, docs);
+    res.json({ date, generatedAt: new Date().toISOString(), ourRaces: docs.length, ...out });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+// The latest raw messages the Trader sent for one race (the "View" button on the page).
+app.get('/api/admin/trader-compare/race', requirePermission('health'), (req, res) => {
+  const guid = String(req.query.guid || '');
+  const m = /^(\d{4}-\d{2}-\d{2})-/.exec(guid);
+  if (!m) return res.status(400).json({ error: 'guid is not like 2026-12-04-SANDOWN-R4' });
+  const msgs = traderFeed.races(m[1]).get(guid);
+  if (!msgs) return res.status(404).json({ error: 'Nothing received for this race' });
+  res.json({ guid, messages: msgs });
+});
 app.get('/api/admin/trader-feed', requirePermission('health'), (req, res) => {
-  res.json({ canEdit: isMasterAdmin(req), secret: traderFeed.secretInfo(), bookmakers: traderFeed.summary(), lastTest: traderFeed.testInfo() });
+  res.json({ canEdit: isMasterAdmin(req), secret: traderFeed.secretInfo(), received: traderFeed.overall(), lastTest: traderFeed.testInfo() });
 });
 app.post('/api/admin/trader-feed/secret', requireWork, (req, res) => {
   if (!isMasterAdmin(req)) return res.status(403).json({ error: 'Only the master admin can make the trader feed secret' });
