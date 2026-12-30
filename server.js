@@ -4633,9 +4633,9 @@ app.get('/api/admin/trader-compare', requirePermission('health'), async (req, re
 // The latest raw messages the Trader sent for one race (the "View" button on the page).
 app.get('/api/admin/trader-compare/race', requirePermission('health'), (req, res) => {
   const guid = String(req.query.guid || '');
-  const m = /^(\d{4}-\d{2}-\d{2})-/.exec(guid);
-  if (!m) return res.status(400).json({ error: 'guid is not like 2026-12-04-SANDOWN-R4' });
-  const msgs = traderFeed.races(m[1]).get(guid);
+  const date = traderCompareDate(req.query.date);
+  if (!guid || !date) return res.status(400).json({ error: 'guid and date (YYYY-MM-DD) are needed' });
+  const msgs = traderFeed.races(date).get(guid);
   if (!msgs) return res.status(404).json({ error: 'Nothing received for this race' });
   res.json({ guid, messages: msgs });
 });

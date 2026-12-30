@@ -32,7 +32,20 @@ const path = require('path');
 const crypto = require('crypto');
 
 const TYPES = ['PRICE', 'STATUS', 'RESULT', 'CONDITIONS'];
-const GUID_RE = /^(\d{4}-\d{2}-\d{2})-(.+)-R(\d{1,2})$/;
+// "2026-12-30-BENDIGO-R1-3342575": date, course, race number and (live feed) an extra id. Any other
+// text is still accepted (30 Dec, the Trader asked for no format check); it just cannot be matched to a race.
+const GUID_RE = /^(\d{4}-\d{2}-\d{2})-(.+)-R(\d{1,2})(?:-([A-Za-z0-9_]+))?$/;
+function parseGuid(guid) {
+  const g = GUID_RE.exec(String(guid || ''));
+  return g ? { date: g[1], course: g[2], rNo: Number(g[3]), extra: g[4] || null } : null;
+}
+function dateOf(p) {
+  const d = String(p.Date || '').trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(d)) return d;
+  const t = String(p.UtcTimestamp || '');
+  if (/^\d{8}/.test(t)) return `${t.slice(0, 4)}-${t.slice(4, 6)}-${t.slice(6, 8)}`;
+  return new Date().toISOString().slice(0, 10);
+}
 const STREAM = 'trader'; // the one stream (the key prefix in the state file)
 const MAX_KEYS = 200000;
 const KEEP_DAYS = 2;
@@ -117,15 +130,16 @@ function createTraderFeed({ dir, envSecret, log = console }) {
     if (!p || typeof p !== 'object' || Array.isArray(p)) return reject('the body is not a JSON object');
     const type = String(p.PayloadType || '').toUpperCase();
     if (!TYPES.includes(type)) return reject(`unknown PayloadType "${String(p.PayloadType).slice(0, 30)}"`);
-    const guid = String(p.RaceGuid || '');
+    const guid = String(p.RaceGuid == null ? '' : p.RaceGuid).trim();
     if (/^TEST-/i.test(guid) || String(p.Country || '').toUpperCase() === 'TEST') {
       const runners = p.Race && Array.isArray(p.Race.Runners) ? p.Race.Runners.length : null;
       lastTest = { at: new Date().toISOString(), type, runners };
       dirty = true;
       return { result: 'test' };
     }
-    const g = GUID_RE.exec(guid);
-    if (!g) return reject('RaceGuid is not like 2026-12-04-SANDOWN-R4');
+    if (!guid) return reject('RaceGuid is missing');
+    if (guid.length > 200) return reject('RaceGuid is too long');
+    const g = parseGuid(guid);
     const seq = Number(p.Sequence);
     if (!Number.isFinite(seq)) return reject('Sequence is missing or not a number');
     const ts = Number(p.UtcTimestamp);
@@ -139,7 +153,7 @@ function createTraderFeed({ dir, envSecret, log = console }) {
       return { result: 'ignored' };
     }
     if (!old && store.size >= MAX_KEYS) return reject('too many races stored');
-    store.set(key, { seq, ts: Number.isFinite(ts) ? ts : null, at: now, date: g[1], payload: p });
+    store.set(key, { seq, ts: Number.isFinite(ts) ? ts : null, at: now, date: g ? g.date : dateOf(p), payload: p });
     if (!m.firstAt) m.firstAt = now;
     m.lastAt = now;
     m.count += 1;
@@ -220,4 +234,4 @@ function createTraderFeed({ dir, envSecret, log = console }) {
   return { TYPES, verify, ingest, overall, secretInfo, generateSecret, save, hasSecret: () => Boolean(secret()), testInfo: () => lastTest, races, entries: () => store };
 }
 
-module.exports = { createTraderFeed, TYPES };
+module.exports = { createTraderFeed, TYPES, parseGuid };
