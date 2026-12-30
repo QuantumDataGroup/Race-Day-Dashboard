@@ -8,6 +8,9 @@
  *    the JSON), no redirects followed, a 2xx answer within 5 s;
  *  - signs the raw body: `X-Signature: sha256=<hex HMAC-SHA256 of the body>`;
  *    a Bearer token or an X-Api-Key header with the same secret works too;
+ *  - (30 Dec) their receiver guide: ONE address /api/trader-feed with a Bearer key (no
+ *    bookmaker name, so the stream is called "trader"), HEAD answered 200, and a test
+ *    message (RaceGuid "TEST-...", Sequence 0) that is answered 200 but not stored;
  *  - four message types, each the full picture for its type: PRICE (runners,
  *    scratched / suspended, win and place odds), STATUS, RESULT, CONDITIONS;
  *  - pushes on change, no heartbeat; each message has `Sequence` (per bookmaker,
@@ -68,11 +71,14 @@ function createTraderFeed({ dir, envSecret, log = console }) {
   // bookmaker -> { firstAt, lastAt, count, ignored, rejected, lastRejectedAt, lastRejectedReason, byType: { TYPE: { count, lastAt } } }
   const meta = new Map();
   let dirty = false;
+  // The sender's one-off test message (course "Test Park", country TEST): answered 200 but not stored as a race.
+  let lastTest = null; // { at, bookmaker, type, runners }
   try {
     if (fs.existsSync(statePath)) {
       const j = JSON.parse(fs.readFileSync(statePath, 'utf8'));
       for (const [k, v] of j.items || []) store.set(k, v);
       for (const [k, v] of j.meta || []) meta.set(k, v);
+      if (j.lastTest && typeof j.lastTest === 'object') lastTest = j.lastTest;
     }
   } catch (err) {
     log.warn(`[race-dashboard] WARNING: could not read ${statePath}: ${err.message} -- trader feed starts empty`);
@@ -118,6 +124,12 @@ function createTraderFeed({ dir, envSecret, log = console }) {
     const type = String(p.PayloadType || '').toUpperCase();
     if (!TYPES.includes(type)) return reject(bookmaker, `unknown PayloadType "${String(p.PayloadType).slice(0, 30)}"`);
     const guid = String(p.RaceGuid || '');
+    if (/^TEST-/i.test(guid) || String(p.Country || '').toUpperCase() === 'TEST') {
+      const runners = p.Race && Array.isArray(p.Race.Runners) ? p.Race.Runners.length : null;
+      lastTest = { at: new Date().toISOString(), bookmaker, type, runners };
+      dirty = true;
+      return { result: 'test' };
+    }
     const g = GUID_RE.exec(guid);
     if (!g) return reject(bookmaker, 'RaceGuid is not like 2026-12-04-SANDOWN-R4');
     const seq = Number(p.Sequence);
@@ -175,7 +187,7 @@ function createTraderFeed({ dir, envSecret, log = console }) {
     for (const [k, v] of store) if (v.date < d) store.delete(k);
     try {
       const tmp = `${statePath}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify({ savedAt: new Date().toISOString(), items: [...store], meta: [...meta] }), 'utf8');
+      fs.writeFileSync(tmp, JSON.stringify({ savedAt: new Date().toISOString(), items: [...store], meta: [...meta], lastTest }), 'utf8');
       fs.renameSync(tmp, statePath);
       dirty = false;
     } catch (err) {
@@ -185,7 +197,7 @@ function createTraderFeed({ dir, envSecret, log = console }) {
   const timer = setInterval(save, SAVE_EVERY_MS);
   if (timer.unref) timer.unref();
 
-  return { TYPES, cleanBookmaker, verify, ingest, summary, secretInfo, generateSecret, save, hasSecret: () => Boolean(secret()), entries: () => store };
+  return { TYPES, cleanBookmaker, verify, ingest, summary, secretInfo, generateSecret, save, hasSecret: () => Boolean(secret()), testInfo: () => lastTest, entries: () => store };
 }
 
 module.exports = { createTraderFeed, cleanBookmaker, TYPES };
