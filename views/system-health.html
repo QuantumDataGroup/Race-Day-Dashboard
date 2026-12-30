@@ -57,9 +57,9 @@
       </div>
       <p class="os-note" id="tfNote">Loading…</p>
       <div id="tfSetup" hidden>
-        <p class="os-note">1. Type the bookmaker's name (one URL per bookmaker; the sender does not put the name in the message). 2. Send the URL and the secret to the Trader developer, privately, not by chat.</p>
+        <p class="os-note">1. Copy the URL: the Trader sends everything to this one address (no bookmaker name needed; a name is optional and only labels the stream). 2. Send the URL to the Trader developer, and the secret separately and privately, not in a group chat.</p>
         <div class="fk-row">
-          <input type="text" class="fk-input" id="tfName" placeholder="Bookmaker name, e.g. wsb" maxlength="40" autocomplete="off" style="flex: 0 1 200px">
+          <input type="text" class="fk-input" id="tfName" placeholder="Optional name (leave empty)" maxlength="40" autocomplete="off" style="flex: 0 1 200px">
           <input type="text" class="fk-input" id="tfUrl" readonly>
           <button type="button" class="adm-btn" id="tfCopyUrl"><i class="fa-regular fa-copy"></i> Copy URL</button>
         </div>
@@ -70,7 +70,7 @@
         </div>
         <p class="os-note" id="tfMsg"></p>
       </div>
-      <div class="os-table-wrap"><table class="os-table"><thead><tr><th>Bookmaker</th><th>Last message</th><th>Races</th><th>PRICE</th><th>STATUS</th><th>RESULT</th><th>CONDITIONS</th><th>Ignored</th><th>Rejected</th></tr></thead><tbody id="tfBody"></tbody></table></div>
+      <div class="os-table-wrap"><table class="os-table"><thead><tr><th>Stream</th><th>Last message</th><th>Races</th><th>PRICE</th><th>STATUS</th><th>RESULT</th><th>CONDITIONS</th><th>Ignored</th><th>Rejected</th></tr></thead><tbody id="tfBody"></tbody></table></div>
     </section>
 
     <section class="os-panel" id="fkPanel" hidden>
@@ -224,7 +224,7 @@
     function tfSlug(s) { return String(s || '').trim().toLowerCase().replace(/[\s.]+/g, '-').replace(/[^a-z0-9_-]/g, ''); }
     function tfRenderUrl() {
       var slug = tfSlug(document.getElementById('tfName').value);
-      document.getElementById('tfUrl').value = location.origin + '/api/trader-feed/' + (slug || '<bookmaker>');
+      document.getElementById('tfUrl').value = location.origin + '/api/trader-feed' + (slug ? '/' + slug : '');
     }
     function tfAgo(iso) {
       if (!iso) return '-';
@@ -237,7 +237,8 @@
       document.getElementById('tfNote').innerHTML = (sec.source === 'env' ? 'The secret is set in the server settings (TRADER_FEED_SECRET).'
         : sec.source === 'saved' ? 'A secret was made' + (sec.by ? ' by ' + esc(sec.by) : '') + (sec.at ? ' on ' + localTimes(sec.at) : '') + '. It is not shown again; making a new one stops the old one.'
         : 'No secret yet.') +
-        '<br>The Trader pushes one JSON message per change (PRICE, STATUS, RESULT, CONDITIONS), signed with <b>X-Signature: sha256=&lt;HMAC-SHA256 of the body&gt;</b> (a Bearer token or X-Api-Key with the same secret also works). The newest Sequence per bookmaker, race and type is kept. There is no heartbeat: a quiet race is normal.';
+        '<br>The Trader pushes one JSON message per change (PRICE, STATUS, RESULT, CONDITIONS) with <b>Authorization: Bearer &lt;secret&gt;</b> (an X-Signature HMAC of the body or X-Api-Key with the same secret also works). The newest Sequence per race and type is kept. There is no heartbeat: a quiet race is normal.' +
+        (i.lastTest ? '<br>Test message from the Trader received ' + tfAgo(i.lastTest.at) + ' (key accepted, not stored as a race).' : '');
       document.getElementById('tfSetup').hidden = !i.canEdit;
       document.getElementById('tfGen').disabled = sec.source === 'env';
       var b = i.bookmakers || [];
