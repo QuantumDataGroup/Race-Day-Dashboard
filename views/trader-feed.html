@@ -15,6 +15,18 @@
 <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
 <script src="/app.js?v={{STYLES_VERSION}}" defer></script>
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+<style>
+  .tf-meet { position: relative; }
+  .tf-meet > summary { list-style: none; cursor: pointer; padding: 7px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--card-bg); color: var(--fg); font-size: 13px; white-space: nowrap; }
+  .tf-meet > summary::-webkit-details-marker { display: none; }
+  .tf-meet-panel { position: absolute; z-index: 20; top: calc(100% + 4px); right: 0; width: 300px; max-width: 86vw; max-height: 360px; overflow: auto; padding: 10px; background: var(--card-bg); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,.35); }
+  .tf-meet-actions { display: flex; gap: 8px; margin-bottom: 8px; }
+  .tf-meet-item { display: flex; align-items: center; gap: 8px; padding: 4px 2px; font-size: 13px; cursor: pointer; }
+  .tf-meet-item small { color: var(--muted); margin-left: auto; }
+  .tf-group td { background: var(--sub-bg, rgba(148,163,184,.12)); cursor: pointer; font-weight: 600; border-top: 2px solid var(--border); }
+  .tf-group .os-sub { display: inline; margin-left: 8px; font-weight: 400; }
+  .tf-group .sh-pill { margin-left: 10px; font-weight: 400; }
+</style>
 </head>
 <body>
   <header class="app-header">
@@ -68,6 +80,17 @@
       </select>
       <label for="fDisc">Code</label>
       <select id="fDisc"><option value="">All</option><option value="T">Thoroughbred</option><option value="H">Harness</option><option value="G">Greyhound</option></select>
+      <label>Meetings</label>
+      <details class="tf-meet" id="meetBox">
+        <summary id="meetSum">Meetings</summary>
+        <div class="tf-meet-panel">
+          <div class="tf-meet-actions">
+            <button type="button" class="adm-btn" id="meetAll">Select all</button>
+            <button type="button" class="adm-btn" id="meetNone">Clear</button>
+          </div>
+          <div id="meetList"></div>
+        </div>
+      </details>
       <input type="search" id="fText" placeholder="Search meeting..." aria-label="Search meeting">
       <span class="mm-source" id="fInfo"></span>
     </div>
@@ -76,7 +99,7 @@
       <p class="os-note" id="tNote">Loading...</p>
       <div class="adm-table-wrap">
         <table class="adm-table" id="tTable">
-          <thead><tr><th>Meeting</th><th>Race</th><th>Scratchings</th><th>Status</th><th>Result</th><th>Trader messages</th><th></th></tr></thead>
+          <thead><tr><th>Race</th><th>Scratchings</th><th>Status</th><th>Result</th><th>Trader messages</th><th></th></tr></thead>
           <tbody id="tBody"></tbody>
         </table>
       </div>
@@ -133,6 +156,35 @@
   }
   function hasDiff(r, k) { return r.match === 'ok' && r[k].state === 'diff'; }
 
+  // Meetings the user does not cover: kept in this browser (localStorage), shown only when ticked.
+  var HIDE_KEY = 'traderFeedHiddenMeetings';
+  var hidden = {};
+  try { (JSON.parse(localStorage.getItem(HIDE_KEY) || '[]') || []).forEach(function (k) { hidden[k] = true; }); } catch (e) { hidden = {}; }
+  function saveHidden() { try { localStorage.setItem(HIDE_KEY, JSON.stringify(Object.keys(hidden))); } catch (e) { /* private mode */ } }
+  var collapsed = {};
+  function meetName(r) { return r.match === 'ok' ? r.meeting : r.course; }
+  function meetCountry(r) { return r.match === 'ok' ? (r.ourCountry || '') : (r.country || ''); }
+  function meetDisc(r) { return r.match === 'ok' ? (r.ourDiscipline || '') : (r.discipline || ''); }
+  function meetKey(r) { return String(meetName(r) || '').toUpperCase() + '|' + String(meetCountry(r) || '').toUpperCase() + '|' + String(meetDisc(r) || '').toUpperCase(); }
+  function meetingList() {
+    var map = {};
+    (data ? data.races : []).forEach(function (r) {
+      var k = meetKey(r);
+      if (!map[k]) map[k] = { key: k, name: meetName(r), country: meetCountry(r), disc: meetDisc(r), n: 0 };
+      map[k].n++;
+    });
+    return Object.keys(map).map(function (k) { return map[k]; }).sort(function (a, b) { return String(a.name).localeCompare(String(b.name)); });
+  }
+  function drawPicker() {
+    var ms = meetingList(), on = 0;
+    $('meetList').innerHTML = ms.map(function (m) {
+      var shown = !hidden[m.key]; if (shown) on++;
+      return '<label class="tf-meet-item"><input type="checkbox" data-mk="' + esc(m.key) + '"' + (shown ? ' checked' : '') + '> ' + esc(m.name) +
+        ' <small>' + esc(m.country) + (m.disc ? ' · ' + esc(m.disc) : '') + ' · ' + m.n + '</small></label>';
+    }).join('') || '<span class="os-sub">Nothing received yet.</span>';
+    $('meetSum').textContent = ms.length ? on + ' of ' + ms.length + ' meetings' : 'Meetings';
+  }
+
   function visible(r) {
     var show = $('fShow').value, disc = $('fDisc').value, q = $('fText').value.trim().toLowerCase();
     if (disc && String(r.ourDiscipline || r.discipline || '').toUpperCase() !== disc) return false;
@@ -151,35 +203,63 @@
 
   function render() {
     if (!data) return;
+    drawPicker();
     var s = data.summary;
-    $('tRaces').textContent = s.traderRaces;
-    $('tRacesSub').textContent = s.matched + ' matched to our races · ' + data.ourRaces + ' races of ours';
-    $('tScr').textContent = s.scratch.diff; $('tScrSub').textContent = 'of ' + s.scratch.checked + ' checked';
-    $('tStat').textContent = s.status.diff; $('tStatSub').textContent = 'of ' + s.status.checked + ' checked' + (s.status.soft ? ' · ' + s.status.soft + ' timing' : '');
-    $('tRes').textContent = s.result.diff; $('tResSub').textContent = 'of ' + s.result.checked + ' checked' + (s.result.soft ? ' · ' + s.result.soft + ' interim' : '');
-    $('tNone').textContent = s.notMatched;
+    var mine = data.races.filter(function (r) { return !hidden[meetKey(r)]; });
+    var chk = function (k) { return mine.filter(function (r) { return r.match === 'ok' && r[k].state !== 'na'; }).length; };
+    var cnt = function (k, st) { return mine.filter(function (r) { return r.match === 'ok' && r[k].state === st; }).length; };
+    var nMatched = mine.filter(function (r) { return r.match === 'ok'; }).length;
+    $('tRaces').textContent = mine.length;
+    $('tRacesSub').textContent = nMatched + ' matched to our races · ' + data.ourRaces + ' races of ours (all meetings)';
+    $('tScr').textContent = cnt('scratch', 'diff'); $('tScrSub').textContent = 'of ' + chk('scratch') + ' checked';
+    $('tStat').textContent = cnt('status', 'diff'); $('tStatSub').textContent = 'of ' + chk('status') + ' checked' + (cnt('status', 'soft') ? ' · ' + cnt('status', 'soft') + ' timing' : '');
+    $('tRes').textContent = cnt('result', 'diff'); $('tResSub').textContent = 'of ' + chk('result') + ' checked' + (cnt('result', 'soft') ? ' · ' + cnt('result', 'soft') + ' interim' : '');
+    $('tNone').textContent = mine.length - nMatched;
     $('tNoneSub').textContent = s.traderRaces ? 'Trader races we cannot find' : 'nothing received yet';
     $('tNote').textContent = s.traderRaces
-      ? 'Our races with nothing from the Trader yet: ' + s.ourWithoutTrader + '. A race matches on date, course name and race number (code and country narrow it down when needed).'
+      ? 'Counts and the list are for the meetings ticked under Meetings. A race matches on date, course name and race number (code and country narrow it down when needed).'
       : 'Nothing has arrived from the Trader for this date yet. When the live feed is on, the races show here.';
-    var rows = data.races.filter(visible).sort(function (a, b) {
-      return weight(a) - weight(b) || String(a.meeting || a.course).localeCompare(String(b.meeting || b.course)) || a.rNo - b.rNo;
-    });
+    var rows = mine.filter(visible);
     $('fInfo').textContent = rows.length + ' of ' + data.races.length + ' races shown';
-    var html = '';
+
+    var groups = {}, order = [];
     rows.forEach(function (r) {
-      var id = 'raw_' + r.guid.replace(/[^A-Za-z0-9]/g, '_');
-      var btn = '<button type="button" class="adm-btn" data-raw="' + esc(r.guid) + '" data-id="' + id + '">View</button>';
-      if (r.match !== 'ok') {
-        html += '<tr><td>' + esc(r.course) + '<div class="os-sub">' + esc(r.country) + (r.discipline ? ' · ' + esc(r.discipline) : '') + '</div></td><td>R' + r.rNo + '</td>' +
-          '<td colspan="3">' + pill('diff', r.match === 'ambiguous' ? 'Several of ours match' : 'Not matched') + '<div class="os-sub">' + (r.match === 'ambiguous' ? r.candidates + ' races of ours have this course and number' : 'No race of ours with this date, course name and number') + ' (' + esc(r.guid) + ')</div></td>' +
-          '<td>' + seenCell(r) + '</td><td>' + btn + '</td></tr>';
-      } else {
-        html += '<tr><td>' + esc(r.meeting) + '<div class="os-sub">' + esc(r.ourCountry || '') + (r.ourDiscipline ? ' · ' + esc(r.ourDiscipline) : '') + '</div>' + (r.viaLoose ? '<div class="os-sub">Trader calls it ' + esc(r.course) + '</div>' : '') + '</td><td>R' + r.rNo + '</td><td>' + scratchCell(r) + '</td><td>' + statusCell(r) + '</td><td>' + resultCell(r) + '</td><td>' + seenCell(r) + '</td><td>' + btn + '</td></tr>';
-      }
-      html += '<tr class="tf-raw" id="' + id + '"' + (openRaw[r.guid] ? '' : ' hidden') + '><td colspan="7">' + (openRaw[r.guid] || '') + '</td></tr>';
+      var k = meetKey(r);
+      if (!groups[k]) { groups[k] = { key: k, name: meetName(r), country: meetCountry(r), disc: meetDisc(r), rows: [], alias: '' }; order.push(k); }
+      groups[k].rows.push(r);
+      if (r.viaLoose && r.match === 'ok') groups[k].alias = r.course;
     });
-    $('tBody').innerHTML = html || '<tr><td colspan="7" class="os-sub">No races to show.</td></tr>';
+    var list = order.map(function (k) { return groups[k]; });
+    list.forEach(function (g) {
+      g.w = Math.min.apply(null, g.rows.map(weight));
+      g.rows.sort(function (a, b) { return a.rNo - b.rNo; });
+    });
+    list.sort(function (a, b) { return a.w - b.w || String(a.name).localeCompare(String(b.name)); });
+
+    var html = '';
+    list.forEach(function (g) {
+      var bad = g.rows.filter(function (r) { return r.match !== 'ok'; }).length;
+      var diffs = g.rows.filter(function (r) { return r.match === 'ok' && (hasDiff(r, 'scratch') || hasDiff(r, 'status') || hasDiff(r, 'result')); }).length;
+      var badge = bad ? pill('diff', bad + ' not matched') : '';
+      badge += diffs ? pill('diff', diffs + ' differ') : (bad ? '' : pill('ok', 'No differences'));
+      var shut = collapsed[g.key];
+      html += '<tr class="tf-group" data-gk="' + esc(g.key) + '"><td colspan="6"><i class="fa-solid ' + (shut ? 'fa-chevron-right' : 'fa-chevron-down') + '"></i> ' + esc(g.name) +
+        '<span class="os-sub">' + esc(g.country) + (g.disc ? ' · ' + esc(g.disc) : '') + ' · ' + g.rows.length + ' race' + (g.rows.length === 1 ? '' : 's') + (g.alias ? ' · Trader calls it ' + esc(g.alias) : '') + '</span>' + badge + '</td></tr>';
+      if (shut) return;
+      g.rows.forEach(function (r) {
+        var id = 'raw_' + r.guid.replace(/[^A-Za-z0-9]/g, '_');
+        var btn = '<button type="button" class="adm-btn" data-raw="' + esc(r.guid) + '" data-id="' + id + '">View</button>';
+        if (r.match !== 'ok') {
+          html += '<tr><td>R' + r.rNo + '</td>' +
+            '<td colspan="3">' + pill('diff', r.match === 'ambiguous' ? 'Several of ours match' : 'Not matched') + '<div class="os-sub">' + (r.match === 'ambiguous' ? r.candidates + ' races of ours have this course and number' : 'No race of ours with this date, course name and number') + ' (' + esc(r.guid) + ')</div></td>' +
+            '<td>' + seenCell(r) + '</td><td>' + btn + '</td></tr>';
+        } else {
+          html += '<tr><td>R' + r.rNo + '</td><td>' + scratchCell(r) + '</td><td>' + statusCell(r) + '</td><td>' + resultCell(r) + '</td><td>' + seenCell(r) + '</td><td>' + btn + '</td></tr>';
+        }
+        html += '<tr class="tf-raw" id="' + id + '"' + (openRaw[r.guid] ? '' : ' hidden') + '><td colspan="6">' + (openRaw[r.guid] || '') + '</td></tr>';
+      });
+    });
+    $('tBody').innerHTML = html || '<tr><td colspan="6" class="os-sub">No races to show. Tick meetings under Meetings, or change the filters.</td></tr>';
   }
 
   function rawHtml(j) {
@@ -196,6 +276,8 @@
     return out || 'No messages.';
   }
   $('tBody').addEventListener('click', function (e) {
+    var g = e.target.closest('tr[data-gk]');
+    if (g && !e.target.closest('button')) { var gk = g.getAttribute('data-gk'); collapsed[gk] = !collapsed[gk]; render(); return; }
     var b = e.target.closest('button[data-raw]');
     if (!b) return;
     var guid = b.getAttribute('data-raw'), row = $(b.getAttribute('data-id'));
@@ -227,6 +309,15 @@
   }
   ['fShow', 'fDisc'].forEach(function (id) { $(id).addEventListener('change', render); });
   $('fText').addEventListener('input', render);
+  $('meetList').addEventListener('change', function (e) {
+    var c = e.target.closest('input[data-mk]');
+    if (!c) return;
+    var k = c.getAttribute('data-mk');
+    if (c.checked) delete hidden[k]; else hidden[k] = true;
+    saveHidden(); render();
+  });
+  $('meetAll').addEventListener('click', function () { hidden = {}; saveHidden(); render(); });
+  $('meetNone').addEventListener('click', function () { meetingList().forEach(function (m) { hidden[m.key] = true; }); saveHidden(); render(); });
   $('fDate').addEventListener('change', function () { openRaw = {}; load(); });
   $('refreshBtn').addEventListener('click', load);
   load();
