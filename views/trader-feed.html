@@ -161,7 +161,7 @@
   var hidden = {};
   try { (JSON.parse(localStorage.getItem(HIDE_KEY) || '[]') || []).forEach(function (k) { hidden[k] = true; }); } catch (e) { hidden = {}; }
   function saveHidden() { try { localStorage.setItem(HIDE_KEY, JSON.stringify(Object.keys(hidden))); } catch (e) { /* private mode */ } }
-  var collapsed = {};
+  var expanded = {};
   function meetName(r) { return r.match === 'ok' ? r.meeting : r.course; }
   function meetCountry(r) { return r.match === 'ok' ? (r.ourCountry || '') : (r.country || ''); }
   function meetDisc(r) { return r.match === 'ok' ? (r.ourDiscipline || '') : (r.discipline || ''); }
@@ -242,7 +242,7 @@
       var diffs = g.rows.filter(function (r) { return r.match === 'ok' && (hasDiff(r, 'scratch') || hasDiff(r, 'status') || hasDiff(r, 'result')); }).length;
       var badge = bad ? pill('diff', bad + ' not matched') : '';
       badge += diffs ? pill('diff', diffs + ' differ') : (bad ? '' : pill('ok', 'No differences'));
-      var shut = collapsed[g.key];
+      var shut = !expanded[g.key];
       html += '<tr class="tf-group" data-gk="' + esc(g.key) + '"><td colspan="6"><i class="fa-solid ' + (shut ? 'fa-chevron-right' : 'fa-chevron-down') + '"></i> ' + esc(g.name) +
         '<span class="os-sub">' + esc(g.country) + (g.disc ? ' · ' + esc(g.disc) : '') + ' · ' + g.rows.length + ' race' + (g.rows.length === 1 ? '' : 's') + (g.alias ? ' · Trader calls it ' + esc(g.alias) : '') + '</span>' + badge + '</td></tr>';
       if (shut) return;
@@ -277,7 +277,7 @@
   }
   $('tBody').addEventListener('click', function (e) {
     var g = e.target.closest('tr[data-gk]');
-    if (g && !e.target.closest('button')) { var gk = g.getAttribute('data-gk'); collapsed[gk] = !collapsed[gk]; render(); return; }
+    if (g && !e.target.closest('button')) { var gk = g.getAttribute('data-gk'); expanded[gk] = !expanded[gk]; render(); return; }
     var b = e.target.closest('button[data-raw]');
     if (!b) return;
     var guid = b.getAttribute('data-raw'), row = $(b.getAttribute('data-id'));
