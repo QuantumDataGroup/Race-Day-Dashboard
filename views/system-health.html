@@ -51,15 +51,14 @@
 
     <section class="os-panel" id="tfPanel" hidden>
       <div class="os-head">
-        <h2><i class="fa-solid fa-plug"></i> Trader feed (bookmakers)</h2>
+        <h2><i class="fa-solid fa-plug"></i> Trader feed</h2>
         <div class="os-filters"></div>
         <button type="button" class="adm-btn" id="tfClose"><i class="fa-solid fa-xmark"></i> Close</button>
       </div>
       <p class="os-note" id="tfNote">Loading…</p>
       <div id="tfSetup" hidden>
-        <p class="os-note">1. Copy the URL: the Trader sends everything to this one address (no bookmaker name needed; a name is optional and only labels the stream). 2. Send the URL to the Trader developer, and the secret separately and privately, not in a group chat.</p>
+        <p class="os-note">1. Copy the URL: the Trader sends everything to this one address. 2. Send the URL to the Trader developer, and the secret separately and privately, not in a group chat. What arrives is checked against our data on the <a href="/trader-feed">Trader Feed</a> page.</p>
         <div class="fk-row">
-          <input type="text" class="fk-input" id="tfName" placeholder="Optional name (leave empty)" maxlength="40" autocomplete="off" style="flex: 0 1 200px">
           <input type="text" class="fk-input" id="tfUrl" readonly>
           <button type="button" class="adm-btn" id="tfCopyUrl"><i class="fa-regular fa-copy"></i> Copy URL</button>
         </div>
@@ -70,7 +69,7 @@
         </div>
         <p class="os-note" id="tfMsg"></p>
       </div>
-      <div class="os-table-wrap"><table class="os-table"><thead><tr><th>Stream</th><th>Last message</th><th>Races</th><th>PRICE</th><th>STATUS</th><th>RESULT</th><th>CONDITIONS</th><th>Ignored</th><th>Rejected</th></tr></thead><tbody id="tfBody"></tbody></table></div>
+      <div class="os-table-wrap"><table class="os-table"><thead><tr><th>Message</th><th>Received</th><th>Last one</th></tr></thead><tbody id="tfBody"></tbody></table></div>
     </section>
 
     <section class="os-panel" id="fkPanel" hidden>
@@ -150,7 +149,7 @@
           '<span class="sh-top-right">' + sw + '<span class="sh-pill sh-' + c.status + '"><i></i>' + LABEL[c.status] + '</span></span></div>' +
           '<div class="sh-main">' + localTimes(c.main) + '</div><div class="sh-sub">' + localTimes(c.sub) + '</div>' +
           // Weekly report (Oct 2026): preview the PDF, or send last week's to ClickUp now.
-          // Trader feed (29 Dec 2026): setup, secret and what arrived, per bookmaker.
+          // Trader feed (29 Dec 2026): setup, secret and what arrived.
           (c.key === 'trader-feed' ? '<div class="sh-actions"><button type="button" class="adm-btn" data-tf-open="1"><i class="fa-solid fa-plug"></i> ' + (h.canSwitch ? 'Setup' : 'Details') + '</button></div>' : '') +
           // Feed API key (26 Dec 2026): the master admin pastes the key for the two feeds.
           ((c.key === 'speedmap' || c.key === 'scratchings') && h.canSwitch ? '<div class="sh-actions"><button type="button" class="adm-btn" data-feedkey-open="1"><i class="fa-solid fa-key"></i> API key</button></div>' : '') +
@@ -221,10 +220,8 @@
     });
     // --- Trader feed (29 Dec 2026, per Dinesh) ---
     var tfInfo = null;
-    function tfSlug(s) { return String(s || '').trim().toLowerCase().replace(/[\s.]+/g, '-').replace(/[^a-z0-9_-]/g, ''); }
     function tfRenderUrl() {
-      var slug = tfSlug(document.getElementById('tfName').value);
-      document.getElementById('tfUrl').value = location.origin + '/api/trader-feed' + (slug ? '/' + slug : '');
+      document.getElementById('tfUrl').value = location.origin + '/api/trader-feed';
     }
     function tfAgo(iso) {
       if (!iso) return '-';
@@ -241,12 +238,14 @@
         (i.lastTest ? '<br>Test message from the Trader received ' + tfAgo(i.lastTest.at) + ' (key accepted, not stored as a race).' : '');
       document.getElementById('tfSetup').hidden = !i.canEdit;
       document.getElementById('tfGen').disabled = sec.source === 'env';
-      var b = i.bookmakers || [];
-      document.getElementById('tfBody').innerHTML = b.length ? b.map(function (x) {
-        var t = x.byType || {};
-        function c(k) { return t[k] ? t[k].count : 0; }
-        return '<tr><td>' + esc(x.name) + '</td><td>' + tfAgo(x.lastAt) + '</td><td>' + x.races + '</td><td>' + c('PRICE') + '</td><td>' + c('STATUS') + '</td><td>' + c('RESULT') + '</td><td>' + c('CONDITIONS') + '</td><td>' + x.ignored + '</td><td>' + x.rejected + (x.lastRejectedReason ? '<div class="os-sub">' + esc(x.lastRejectedReason) + '</div>' : '') + '</td></tr>';
-      }).join('') : '<tr><td colspan="9" class="os-sub">Nothing has arrived yet.</td></tr>';
+      var got = i.received;
+      if (!got) document.getElementById('tfBody').innerHTML = '<tr><td colspan="3" class="os-sub">Nothing has arrived yet.</td></tr>';
+      else {
+        var t = got.byType || {};
+        document.getElementById('tfBody').innerHTML = ['PRICE', 'STATUS', 'RESULT', 'CONDITIONS'].map(function (k) {
+          return '<tr><td>' + k + '</td><td>' + (t[k] ? t[k].count : 0) + '</td><td>' + (t[k] ? tfAgo(t[k].lastAt) : '-') + '</td></tr>';
+        }).join('') + '<tr><td colspan="3" class="os-sub">' + got.races + ' races · ' + got.ignored + ' ignored (same or older Sequence) · ' + got.rejected + ' rejected' + (got.lastRejectedReason ? ' (last: ' + esc(got.lastRejectedReason) + ')' : '') + '</td></tr>';
+      }
     }
     function tfLoad() {
       return fetch('/api/admin/trader-feed')
@@ -260,7 +259,6 @@
       if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(el.value).then(done, function () { el.select(); });
       else { el.select(); }
     }
-    document.getElementById('tfName').addEventListener('input', tfRenderUrl);
     document.getElementById('tfCopyUrl').addEventListener('click', function () { tfCopy('tfUrl', this); });
     document.getElementById('tfCopySecret').addEventListener('click', function () { tfCopy('tfSecret', this); });
     document.getElementById('tfClose').addEventListener('click', function () { document.getElementById('tfPanel').hidden = true; document.getElementById('tfSecret').value = ''; });

@@ -1,25 +1,24 @@
 /**
  * Trader feed (29 Dec 2026, per Dinesh): the Trader's system pushes what it
- * sends to each bookmaker to this dashboard, so it can be compared with our
+ * sends out to this dashboard, so it can be compared with our
  * own data (scratchings, results, race status) and checked for accuracy.
  *
  * What the sender does (their reply of 29 Dec):
- *  - HTTPS POST of JSON to one URL per bookmaker (the bookmaker's name is not in
- *    the JSON), no redirects followed, a 2xx answer within 5 s;
+ *  - HTTPS POST of JSON to one address, no redirects followed, a 2xx answer within 5 s;
  *  - signs the raw body: `X-Signature: sha256=<hex HMAC-SHA256 of the body>`;
  *    a Bearer token or an X-Api-Key header with the same secret works too;
- *  - (30 Dec) their receiver guide: ONE address /api/trader-feed with a Bearer key (no
- *    bookmaker name, so the stream is called "trader"), HEAD answered 200, and a test
- *    message (RaceGuid "TEST-...", Sequence 0) that is answered 200 but not stored;
+ *  - (30 Dec) their receiver guide: ONE address /api/trader-feed with a Bearer key,
+ *    HEAD answered 200, and a test message (RaceGuid "TEST-...", Sequence 0) that is
+ *    answered 200 but not stored;
  *  - four message types, each the full picture for its type: PRICE (runners,
  *    scratched / suspended, win and place odds), STATUS, RESULT, CONDITIONS;
- *  - pushes on change, no heartbeat; each message has `Sequence` (per bookmaker,
- *    race and type) and `UtcTimestamp`: keep the highest, ignore equal or lower;
+ *  - pushes on change, no heartbeat; each message has `Sequence` (per race
+ *    and type) and `UtcTimestamp`: keep the highest, ignore equal or lower;
  *  - the race number is the end of `RaceGuid` ("2026-12-04-SANDOWN-R4");
  *  - near race time the race status is repeated about every 3 minutes, from 1 h
  *    before the jump until the result (at most 3 h after).
  *
- * What is kept: the latest message per bookmaker + race + type, in memory and in
+ * What is kept: the latest message per race + type, in memory and in
  * trader-feed-state.json in the data folder (not in MongoDB: the dashboard only
  * reads the production database). Races older than KEEP_DAYS are dropped.
  * The secret is only ever created from System Health (master admin) or given as
@@ -34,7 +33,7 @@ const crypto = require('crypto');
 
 const TYPES = ['PRICE', 'STATUS', 'RESULT', 'CONDITIONS'];
 const GUID_RE = /^(\d{4}-\d{2}-\d{2})-(.+)-R(\d{1,2})$/;
-const BOOKMAKER_RE = /^[a-z0-9][a-z0-9_-]{1,39}$/;
+const STREAM = 'trader'; // the one stream (the key prefix in the state file)
 const MAX_KEYS = 200000;
 const KEEP_DAYS = 2;
 const SAVE_EVERY_MS = 2 * 60 * 1000;
@@ -43,11 +42,6 @@ function safeEqual(a, b) {
   const A = Buffer.from(String(a));
   const B = Buffer.from(String(b));
   return A.length === B.length && crypto.timingSafeEqual(A, B);
-}
-
-function cleanBookmaker(s) {
-  const slug = String(s || '').trim().toLowerCase().replace(/[\s.]+/g, '-');
-  return BOOKMAKER_RE.test(slug) ? slug : null;
 }
 
 function createTraderFeed({ dir, envSecret, log = console }) {
@@ -66,13 +60,13 @@ function createTraderFeed({ dir, envSecret, log = console }) {
   }
   const secret = () => envKey || (saved && saved.secret) || '';
 
-  // key "bookmaker|raceGuid|TYPE" -> { seq, ts, at, payload }
+  // key "trader|raceGuid|TYPE" -> { seq, ts, at, payload }
   const store = new Map();
-  // bookmaker -> { firstAt, lastAt, count, ignored, rejected, lastRejectedAt, lastRejectedReason, byType: { TYPE: { count, lastAt } } }
+  // stream -> { firstAt, lastAt, count, ignored, rejected, lastRejectedAt, lastRejectedReason, byType: { TYPE: { count, lastAt } } }
   const meta = new Map();
   let dirty = false;
   // The sender's one-off test message (course "Test Park", country TEST): answered 200 but not stored as a race.
-  let lastTest = null; // { at, bookmaker, type, runners }
+  let lastTest = null; // { at, type, runners }
   try {
     if (fs.existsSync(statePath)) {
       const j = JSON.parse(fs.readFileSync(statePath, 'utf8'));
@@ -84,11 +78,11 @@ function createTraderFeed({ dir, envSecret, log = console }) {
     log.warn(`[race-dashboard] WARNING: could not read ${statePath}: ${err.message} -- trader feed starts empty`);
   }
 
-  function metaOf(bookmaker) {
-    let m = meta.get(bookmaker);
+  function metaOf(name) {
+    let m = meta.get(name);
     if (!m) {
       m = { firstAt: null, lastAt: null, count: 0, ignored: 0, rejected: 0, lastRejectedAt: null, lastRejectedReason: null, byType: {} };
-      meta.set(bookmaker, m);
+      meta.set(name, m);
     }
     return m;
   }
@@ -109,8 +103,8 @@ function createTraderFeed({ dir, envSecret, log = console }) {
     return tries.some((t) => safeEqual(String(t).trim(), s)) ? 'ok' : 'bad';
   }
 
-  function reject(bookmaker, reason) {
-    const m = metaOf(bookmaker);
+  function reject(reason) {
+    const m = metaOf(STREAM);
     m.rejected += 1;
     m.lastRejectedAt = new Date().toISOString();
     m.lastRejectedReason = reason;
@@ -118,33 +112,33 @@ function createTraderFeed({ dir, envSecret, log = console }) {
     return { result: 'rejected', reason };
   }
 
-  // Keeps the highest Sequence per bookmaker + race + type; equal or lower is ignored.
-  function ingest(bookmaker, p) {
-    if (!p || typeof p !== 'object' || Array.isArray(p)) return reject(bookmaker, 'the body is not a JSON object');
+  // Keeps the highest Sequence per race + type; equal or lower is ignored.
+  function ingest(p) {
+    if (!p || typeof p !== 'object' || Array.isArray(p)) return reject('the body is not a JSON object');
     const type = String(p.PayloadType || '').toUpperCase();
-    if (!TYPES.includes(type)) return reject(bookmaker, `unknown PayloadType "${String(p.PayloadType).slice(0, 30)}"`);
+    if (!TYPES.includes(type)) return reject(`unknown PayloadType "${String(p.PayloadType).slice(0, 30)}"`);
     const guid = String(p.RaceGuid || '');
     if (/^TEST-/i.test(guid) || String(p.Country || '').toUpperCase() === 'TEST') {
       const runners = p.Race && Array.isArray(p.Race.Runners) ? p.Race.Runners.length : null;
-      lastTest = { at: new Date().toISOString(), bookmaker, type, runners };
+      lastTest = { at: new Date().toISOString(), type, runners };
       dirty = true;
       return { result: 'test' };
     }
     const g = GUID_RE.exec(guid);
-    if (!g) return reject(bookmaker, 'RaceGuid is not like 2026-12-04-SANDOWN-R4');
+    if (!g) return reject('RaceGuid is not like 2026-12-04-SANDOWN-R4');
     const seq = Number(p.Sequence);
-    if (!Number.isFinite(seq)) return reject(bookmaker, 'Sequence is missing or not a number');
+    if (!Number.isFinite(seq)) return reject('Sequence is missing or not a number');
     const ts = Number(p.UtcTimestamp);
-    const key = `${bookmaker}|${guid}|${type}`;
+    const key = `${STREAM}|${guid}|${type}`;
     const old = store.get(key);
     const now = new Date().toISOString();
-    const m = metaOf(bookmaker);
+    const m = metaOf(STREAM);
     if (old && seq <= old.seq) {
       m.ignored += 1;
       dirty = true;
       return { result: 'ignored' };
     }
-    if (!old && store.size >= MAX_KEYS) return reject(bookmaker, 'too many races stored');
+    if (!old && store.size >= MAX_KEYS) return reject('too many races stored');
     store.set(key, { seq, ts: Number.isFinite(ts) ? ts : null, at: now, date: g[1], payload: p });
     if (!m.firstAt) m.firstAt = now;
     m.lastAt = now;
@@ -156,14 +150,40 @@ function createTraderFeed({ dir, envSecret, log = console }) {
     return { result: 'stored' };
   }
 
-  function summary() {
-    const out = [];
-    for (const [name, m] of meta) {
-      const races = new Set();
-      for (const k of store.keys()) if (k.startsWith(`${name}|`)) races.add(k.split('|')[1]);
-      out.push({ name, ...m, races: races.size });
+  // Everything received so far in one object (null when nothing has arrived).
+  function overall() {
+    const o = { lastAt: null, count: 0, ignored: 0, rejected: 0, lastRejectedAt: null, lastRejectedReason: null, byType: {}, races: 0 };
+    let any = false;
+    for (const m of meta.values()) {
+      if (!m.lastAt) continue;
+      any = true;
+      o.count += m.count; o.ignored += m.ignored; o.rejected += m.rejected;
+      if (!o.lastAt || m.lastAt > o.lastAt) o.lastAt = m.lastAt;
+      if (m.lastRejectedAt && (!o.lastRejectedAt || m.lastRejectedAt > o.lastRejectedAt)) { o.lastRejectedAt = m.lastRejectedAt; o.lastRejectedReason = m.lastRejectedReason; }
+      for (const [t, v] of Object.entries(m.byType || {})) {
+        const x = o.byType[t] || (o.byType[t] = { count: 0, lastAt: null });
+        x.count += v.count;
+        if (!x.lastAt || v.lastAt > x.lastAt) x.lastAt = v.lastAt;
+      }
     }
-    return out.sort((a, b) => a.name.localeCompare(b.name));
+    if (!any) return null;
+    const races = new Set();
+    for (const k of store.keys()) races.add(k.split('|')[1]);
+    o.races = races.size;
+    return o;
+  }
+
+  // guid -> { PRICE, STATUS, RESULT, CONDITIONS: { at, seq, payload } } for one date (the latest per type).
+  function races(date) {
+    const out = new Map();
+    for (const [k, v] of store) {
+      if (v.date !== date) continue;
+      const [, guid, type] = k.split('|');
+      let r = out.get(guid);
+      if (!r) { r = {}; out.set(guid, r); }
+      if (!r[type] || v.at > r[type].at) r[type] = { at: v.at, seq: v.seq, payload: v.payload };
+    }
+    return out;
   }
 
   function secretInfo() {
@@ -197,7 +217,7 @@ function createTraderFeed({ dir, envSecret, log = console }) {
   const timer = setInterval(save, SAVE_EVERY_MS);
   if (timer.unref) timer.unref();
 
-  return { TYPES, cleanBookmaker, verify, ingest, summary, secretInfo, generateSecret, save, hasSecret: () => Boolean(secret()), testInfo: () => lastTest, entries: () => store };
+  return { TYPES, verify, ingest, overall, secretInfo, generateSecret, save, hasSecret: () => Boolean(secret()), testInfo: () => lastTest, races, entries: () => store };
 }
 
-module.exports = { createTraderFeed, cleanBookmaker, TYPES };
+module.exports = { createTraderFeed, TYPES };
