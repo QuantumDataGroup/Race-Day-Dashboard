@@ -19,10 +19,14 @@
   .tf-meet { position: relative; }
   .tf-meet > summary { list-style: none; cursor: pointer; padding: 7px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--card-bg); color: var(--fg); font-size: 13px; white-space: nowrap; }
   .tf-meet > summary::-webkit-details-marker { display: none; }
-  .tf-meet-panel { position: absolute; z-index: 20; top: calc(100% + 4px); right: 0; width: 300px; max-width: 86vw; max-height: 360px; overflow: auto; padding: 10px; background: var(--card-bg); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,.35); }
+  .tf-meet-panel { position: absolute; z-index: 20; top: calc(100% + 4px); right: 0; width: 320px; max-width: 86vw; max-height: 360px; overflow: auto; padding: 10px; background: var(--card-bg); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,.35); }
   .tf-meet-actions { display: flex; gap: 8px; margin-bottom: 8px; }
   .tf-meet-item { display: flex; align-items: center; gap: 8px; padding: 4px 2px; font-size: 13px; cursor: pointer; }
   .tf-meet-item small { color: var(--muted); margin-left: auto; }
+  .tf-meet-country { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); font-size: 14px; }
+  .tf-meet-disc { padding-left: 14px; color: var(--muted); font-weight: 600; }
+  .tf-meet-one { padding-left: 32px; }
+  @media (max-width: 760px) { .tf-meet { position: static; } .tf-meet-panel { position: fixed; left: 8px; right: 8px; top: 10vh; width: auto; max-width: none; max-height: 78vh; } }
   .tf-group td { background: var(--sub-bg, rgba(148,163,184,.12)); cursor: pointer; font-weight: 600; border-top: 2px solid var(--border); }
   .tf-group .os-sub { display: inline; margin-left: 8px; font-weight: 400; }
   .tf-group .sh-pill { margin-left: 10px; font-weight: 400; }
@@ -175,13 +179,35 @@
     });
     return Object.keys(map).map(function (k) { return map[k]; }).sort(function (a, b) { return String(a.name).localeCompare(String(b.name)); });
   }
+  var DISC_NAME = { T: 'Thoroughbred', H: 'Harness', G: 'Greyhound' };
   function drawPicker() {
-    var ms = meetingList(), on = 0;
-    $('meetList').innerHTML = ms.map(function (m) {
-      var shown = !hidden[m.key]; if (shown) on++;
-      return '<label class="tf-meet-item"><input type="checkbox" data-mk="' + esc(m.key) + '"' + (shown ? ' checked' : '') + '> ' + esc(m.name) +
-        ' <small>' + esc(m.country) + (m.disc ? ' · ' + esc(m.disc) : '') + ' · ' + m.n + '</small></label>';
-    }).join('') || '<span class="os-sub">Nothing received yet.</span>';
+    var ms = meetingList(), on = 0, byC = {};
+    ms.forEach(function (m) {
+      if (!hidden[m.key]) on++;
+      var c = m.country || '?', d = m.disc || '?';
+      if (!byC[c]) byC[c] = {};
+      if (!byC[c][d]) byC[c][d] = [];
+      byC[c][d].push(m);
+    });
+    function groupBox(keys, label, cls) {
+      var shown = keys.filter(function (k) { return !hidden[k]; }).length;
+      return '<label class="tf-meet-item ' + cls + '"><input type="checkbox" data-mg="' + esc(JSON.stringify(keys)) + '" data-state="' + (shown === 0 ? 'none' : shown === keys.length ? 'all' : 'some') + '"' + (shown === keys.length ? ' checked' : '') + '> ' + label + ' <small>' + shown + '/' + keys.length + '</small></label>';
+    }
+    var html = '';
+    Object.keys(byC).sort().forEach(function (c) {
+      var all = [];
+      Object.keys(byC[c]).forEach(function (d) { byC[c][d].forEach(function (m) { all.push(m.key); }); });
+      html += groupBox(all, '<b>' + esc(c) + '</b>', 'tf-meet-country');
+      Object.keys(byC[c]).sort().forEach(function (d) {
+        var list = byC[c][d];
+        html += groupBox(list.map(function (m) { return m.key; }), esc(DISC_NAME[d] || d), 'tf-meet-disc');
+        list.forEach(function (m) {
+          html += '<label class="tf-meet-item tf-meet-one"><input type="checkbox" data-mk="' + esc(m.key) + '"' + (hidden[m.key] ? '' : ' checked') + '> ' + esc(m.name) + ' <small>' + m.n + '</small></label>';
+        });
+      });
+    });
+    $('meetList').innerHTML = html || '<span class="os-sub">Nothing received yet.</span>';
+    Array.prototype.forEach.call($('meetList').querySelectorAll('input[data-state=some]'), function (i) { i.indeterminate = true; });
     $('meetSum').textContent = ms.length ? on + ' of ' + ms.length + ' meetings' : 'Meetings';
   }
 
@@ -310,6 +336,11 @@
   ['fShow', 'fDisc'].forEach(function (id) { $(id).addEventListener('change', render); });
   $('fText').addEventListener('input', render);
   $('meetList').addEventListener('change', function (e) {
+    var g = e.target.closest('input[data-mg]');
+    if (g) {
+      JSON.parse(g.getAttribute('data-mg')).forEach(function (k) { if (g.checked) delete hidden[k]; else hidden[k] = true; });
+      saveHidden(); render(); return;
+    }
     var c = e.target.closest('input[data-mk]');
     if (!c) return;
     var k = c.getAttribute('data-mk');
