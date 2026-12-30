@@ -106,7 +106,7 @@ function traderStatusKind(v) {
   const s = String(v == null ? '' : v).trim().toUpperCase();
   if (!s) return 'unknown';
   if (/ABAND|ABEND|CANCEL/.test(s)) return 'abandoned';
-  if (/RESULT|FINAL|PAID|SETTLED/.test(s)) return 'resulted';
+  if (/RESULT|FINAL|INTERIM|PAID|SETTLED/.test(s)) return 'resulted';
   if (/CLOSE|OFF|RUNNING|SUSP|POST|PARAD|BEHIND|JUMP|BARRIER/.test(s)) return 'closed';
   if (/OPEN/.test(s)) return 'open';
   return 'unknown';
