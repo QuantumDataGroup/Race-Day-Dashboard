@@ -175,7 +175,7 @@
           '<td colspan="3">' + pill('diff', r.match === 'ambiguous' ? 'Several of ours match' : 'Not matched') + '<div class="os-sub">' + (r.match === 'ambiguous' ? r.candidates + ' races of ours have this course and number' : 'No race of ours with this date, course name and number') + ' (' + esc(r.guid) + ')</div></td>' +
           '<td>' + seenCell(r) + '</td><td>' + btn + '</td></tr>';
       } else {
-        html += '<tr><td>' + esc(r.meeting) + '<div class="os-sub">' + esc(r.ourCountry || '') + (r.ourDiscipline ? ' · ' + esc(r.ourDiscipline) : '') + '</div></td><td>R' + r.rNo + '</td><td>' + scratchCell(r) + '</td><td>' + statusCell(r) + '</td><td>' + resultCell(r) + '</td><td>' + seenCell(r) + '</td><td>' + btn + '</td></tr>';
+        html += '<tr><td>' + esc(r.meeting) + '<div class="os-sub">' + esc(r.ourCountry || '') + (r.ourDiscipline ? ' · ' + esc(r.ourDiscipline) : '') + '</div>' + (r.viaLoose ? '<div class="os-sub">Trader calls it ' + esc(r.course) + '</div>' : '') + '</td><td>R' + r.rNo + '</td><td>' + scratchCell(r) + '</td><td>' + statusCell(r) + '</td><td>' + resultCell(r) + '</td><td>' + seenCell(r) + '</td><td>' + btn + '</td></tr>';
       }
       html += '<tr class="tf-raw" id="' + id + '"' + (openRaw[r.guid] ? '' : ' hidden') + '><td colspan="7">' + (openRaw[r.guid] || '') + '</td></tr>';
     });
@@ -201,7 +201,7 @@
     var guid = b.getAttribute('data-raw'), row = $(b.getAttribute('data-id'));
     if (openRaw[guid]) { delete openRaw[guid]; row.hidden = true; return; }
     row.hidden = false; row.firstChild.textContent = 'Loading...';
-    fetch('/api/admin/trader-compare/race?guid=' + encodeURIComponent(guid))
+    fetch('/api/admin/trader-compare/race?guid=' + encodeURIComponent(guid) + '&date=' + encodeURIComponent($('fDate').value))
       .then(function (res) { return res.json().then(function (j) { if (!res.ok) throw new Error(j.error || 'Failed'); return j; }); })
       .then(function (j) { openRaw[guid] = rawHtml(j); row.firstChild.innerHTML = openRaw[guid]; })
       .catch(function (err) { row.firstChild.textContent = 'Could not load: ' + err.message; });

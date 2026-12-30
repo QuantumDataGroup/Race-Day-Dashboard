@@ -14,7 +14,7 @@
  */
 'use strict';
 
-const GUID_RE = /^(\d{4}-\d{2}-\d{2})-(.+)-R(\d{1,2})$/;
+const { parseGuid } = require('./trader-feed');
 
 function normName(s) {
   return String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/[^A-Z0-9]/g, '');
@@ -33,34 +33,49 @@ function courseKeys(doc) {
   return [...keys];
 }
 
+// The same course written differently ("NEWCASTLE AW" / "NEWCASTLE", "TAREE SUPER TRACK" / "TAREE", "THE MEADOWS" / "MEADOWS", "MT GAMBIER" / "MOUNT GAMBIER").
+// Only tried when the exact name finds nothing; Discipline and Country still narrow the result.
+function looseName(k) {
+  let s = String(k || '');
+  s = s.replace(/^THE(?=.{3})/, '').replace(/^MT(?=[A-Z]{3})/, 'MOUNT');
+  s = s.replace(/(SUPERTRACK|STRAIGHT|AW)$/, (m, g, off) => (off >= 3 ? '' : m));
+  return s;
+}
+
 function buildIndex(docs) {
-  const idx = new Map();
+  const exact = new Map();
+  const loose = new Map();
+  const add = (map, key, d) => { const list = map.get(key); if (list) { if (!list.includes(d)) list.push(d); } else map.set(key, [d]); };
   for (const d of docs) {
     for (const k of courseKeys(d)) {
-      const key = `${d.rDate}|${k}|${d.rNo}`;
-      const list = idx.get(key);
-      if (list) { if (!list.includes(d)) list.push(d); } else idx.set(key, [d]);
+      add(exact, `${d.rDate}|${k}|${d.rNo}`, d);
+      add(loose, `${d.rDate}|${looseName(k)}|${d.rNo}`, d);
     }
   }
-  return idx;
+  return { exact, loose };
 }
 
 // -> { doc } | { ambiguous: n } | { none: true }
 function matchRace(guid, msgs, idx) {
-  const g = GUID_RE.exec(guid);
+  const g = parseGuid(guid);
   if (!g) return { none: true };
   const any = msgs.PRICE || msgs.STATUS || msgs.RESULT || msgs.CONDITIONS;
   const p = (any && any.payload) || {};
-  const names = new Set([normName(g[2]), normName(p.Course)]);
+  const names = new Set([normName(g.course), normName(p.Course)]);
   names.delete('');
   let cands = [];
-  for (const n of names) for (const d of idx.get(`${g[1]}|${n}|${Number(g[3])}`) || []) if (!cands.includes(d)) cands.push(d);
+  for (const n of names) for (const d of idx.exact.get(`${g.date}|${n}|${g.rNo}`) || []) if (!cands.includes(d)) cands.push(d);
+  let viaLoose = false;
+  if (!cands.length) {
+    for (const n of names) for (const d of idx.loose.get(`${g.date}|${looseName(n)}|${g.rNo}`) || []) if (!cands.includes(d)) cands.push(d);
+    viaLoose = cands.length > 0;
+  }
   if (!cands.length) return { none: true };
   const disc = String(p.Discipline || '').trim().toUpperCase();
   if (cands.length > 1 && disc) { const f = cands.filter((d) => String(d.rDiscipline || '').toUpperCase() === disc); if (f.length) cands = f; }
   const country = String(p.Country || '').trim().toUpperCase();
   if (cands.length > 1 && country) { const f = cands.filter((d) => String(d.rCountry || '').toUpperCase() === country); if (f.length) cands = f; }
-  return cands.length === 1 ? { doc: cands[0] } : { ambiguous: cands.length };
+  return cands.length === 1 ? { doc: cands[0], viaLoose } : { ambiguous: cands.length };
 }
 
 const tabsOf = (list) => [...new Set(list)].sort((a, b) => a - b);
@@ -74,8 +89,9 @@ function compareScratchings(price, doc) {
   const ours = doc.runners || [];
   const ourScr = new Set(ours.filter((r) => r.isScratched).map((r) => Number(r.tabNo)).filter(Number.isFinite));
   const ourAll = new Set(ours.map((r) => Number(r.tabNo)).filter(Number.isFinite));
-  const onlyTrader = tabsOf([...traderScr].filter((t) => !ourScr.has(t)));
-  const onlyOurs = tabsOf([...ourScr].filter((t) => !traderScr.has(t)));
+  // A runner only one side lists (e.g. a reserve) cannot "differ": it is reported as not in the other field.
+  const onlyTrader = tabsOf([...traderScr].filter((t) => !ourScr.has(t) && ourAll.has(t)));
+  const onlyOurs = tabsOf([...ourScr].filter((t) => !traderScr.has(t) && traderAll.has(t)));
   const notInOurs = tabsOf([...traderAll].filter((t) => !ourAll.has(t)));
   const notInTrader = tabsOf([...ourAll].filter((t) => !traderAll.has(t)));
   const suspended = tabsOf(runners.filter((r) => r && r.Suspended === true && r.Scratched !== true).map((r) => Number(r.TabNo)));
@@ -91,7 +107,7 @@ function traderStatusKind(v) {
   if (!s) return 'unknown';
   if (/ABAND|ABEND|CANCEL/.test(s)) return 'abandoned';
   if (/RESULT|FINAL|PAID|SETTLED/.test(s)) return 'resulted';
-  if (/CLOSE|OFF|RUNNING|SUSP/.test(s)) return 'closed';
+  if (/CLOSE|OFF|RUNNING|SUSP|POST|PARAD|BEHIND|JUMP|BARRIER/.test(s)) return 'closed';
   if (/OPEN/.test(s)) return 'open';
   return 'unknown';
 }
@@ -159,11 +175,11 @@ function compareDay(msgsByGuid, docs) {
   const matchedDocs = new Set();
   for (const [guid, msgs] of msgsByGuid) {
     const m = matchRace(guid, msgs, idx);
-    const g = GUID_RE.exec(guid);
+    const g = parseGuid(guid);
     const any = msgs.PRICE || msgs.STATUS || msgs.RESULT || msgs.CONDITIONS;
     const p = (any && any.payload) || {};
     const row = {
-      guid, course: String(p.Course || (g && g[2]) || ''), country: String(p.Country || ''), discipline: String(p.Discipline || ''), rNo: g ? Number(g[3]) : null,
+      guid, course: String(p.Course || (g && g.course) || ''), country: String(p.Country || ''), discipline: String(p.Discipline || ''), rNo: g ? g.rNo : null,
       seen: Object.fromEntries(Object.entries(msgs).map(([t, e]) => [t, e.at])),
     };
     if (!m.doc) {
@@ -173,7 +189,7 @@ function compareDay(msgsByGuid, docs) {
     const d = m.doc;
     matchedDocs.add(d);
     races.push({
-      ...row, match: 'ok', raceId: String(d._id), meeting: d.rCourseDisplayName || d.rCourse, ourCountry: d.rCountry, ourDiscipline: d.rDiscipline,
+      ...row, match: 'ok', viaLoose: Boolean(m.viaLoose), raceId: String(d._id), meeting: d.rCourseDisplayName || d.rCourse, ourCountry: d.rCountry, ourDiscipline: d.rDiscipline,
       time: d.rScheduleTimeUTC || d.rScheduleTime || null,
       scratch: compareScratchings(msgs.PRICE, d), status: compareStatus(msgs.STATUS, d), result: compareResult(msgs.RESULT, d),
     });
