@@ -793,7 +793,7 @@ function waitAtMost(promise, ms) {
 const SCRAPE_QUIET_WARN_MS = 60 * 60 * 1000;
 const CHANGE_CHECK_LATE_MS = 6 * 60 * 1000;
 // Files only read at startup: uploading a newer one needs a restart.
-const RESTART_FILES = ['server.js', 'raceView.js', 'auth-store.js', 'activity-log.js', 'change-tracker.js', 'views/dashboard.html', 'views/admin.html', 'views/changes.html', 'views/system-health.html', 'views/trader-feed.html', 'trader-feed.js', 'trader-compare.js'];
+const RESTART_FILES = ['server.js', 'raceView.js', 'auth-store.js', 'activity-log.js', 'change-tracker.js', 'views/dashboard.html', 'views/admin.html', 'views/changes.html', 'views/system-health.html', 'views/trader-feed.html', 'trader-feed.js', 'trader-compare.js', 'trader-links.js'];
 let healthCache = null;
 
 function ageText(ms) {
@@ -4056,6 +4056,8 @@ app.use(session({
 // Answers fast (the sender waits 5 s). The body and the secret are never logged.
 const { createTraderFeed } = require('./trader-feed');
 const traderCompare = require('./trader-compare');
+const { createTraderLinks } = require('./trader-links');
+const traderLinks = createTraderLinks({ dir: ACTIVITY_LOG_DIR });
 const traderFeed = createTraderFeed({ dir: ACTIVITY_LOG_DIR, envSecret: process.env.TRADER_FEED_SECRET });
 // A redeploy stops the container with SIGTERM: write what was received first.
 for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => { try { traderFeed.save(); } catch (err) { /* nothing more to do */ } process.exit(0); });
@@ -4621,23 +4623,104 @@ app.get('/api/admin/trader-compare', requirePermission('health'), async (req, re
   try {
     const docs = await cached(`trader-compare-docs|${date}`, 30 * 1000, 2 * 60 * 1000, async () => (await getClient()).db().collection('races')
       .find({ rDate: date, isHidden: { $ne: true }, isTrail: false })
-      .project({ rCourse: 1, rCourseDisplayName: 1, rCountry: 1, rDiscipline: 1, rNo: 1, rDate: 1, rStatus: 1, isAbandoned: 1, resultString: 1, rScheduleTimeUTC: 1, rScheduleTime: 1, 'runners.tabNo': 1, 'runners.isScratched': 1 })
+      .project({ meetingId: 1, rCourse: 1, rCourseDisplayName: 1, rCountry: 1, rDiscipline: 1, rNo: 1, rDate: 1, rStatus: 1, isAbandoned: 1, resultString: 1, rScheduleTimeUTC: 1, rScheduleTime: 1, 'runners.tabNo': 1, 'runners.isScratched': 1 })
       .toArray());
     const msgs = traderFeed.races(date);
-    const out = traderCompare.compareDay(msgs, docs);
-    res.json({ date, generatedAt: new Date().toISOString(), ourRaces: docs.length, ...out });
+    const links = new Map(traderLinks.links().map((l) => [l.key, l]));
+    const out = traderCompare.compareDay(msgs, docs, { links, ignores: traderLinks.ignores() });
+    res.json({ date, generatedAt: new Date().toISOString(), ourRaces: docs.length, canEdit: Boolean(accessOf(req).work), links: traderLinks.links(), ...out });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 // The latest raw messages the Trader sent for one race (the "View" button on the page).
-app.get('/api/admin/trader-compare/race', requirePermission('health'), (req, res) => {
+app.get('/api/admin/trader-compare/race', requirePermission('health'), async (req, res) => {
   const guid = String(req.query.guid || '');
   const date = traderCompareDate(req.query.date);
   if (!guid || !date) return res.status(400).json({ error: 'guid and date (YYYY-MM-DD) are needed' });
   const msgs = traderFeed.races(date).get(guid);
   if (!msgs) return res.status(404).json({ error: 'Nothing received for this race' });
-  res.json({ guid, messages: msgs });
+  let ours = null;
+  const raceId = String(req.query.raceId || '').slice(0, 100);
+  if (raceId) {
+    try {
+      // Everything we hold for the race, without the heavy per-runner statistics.
+      ours = await (await getClient()).db().collection('races').findOne({ _id: raceId }, { projection: {
+        'runners.performanceStats': 0, 'runners.sectionalTimes': 0, 'runners.spotlight': 0, 'runners.comment': 0, 'runners.notes': 0,
+        'runners.silkURL': 0, 'runners.colors': 0, 'runners.form': 0, 'runners.frozenFields': 0 } });
+    } catch (err) { return res.status(500).json({ error: err.message }); }
+  }
+  res.json({ guid, messages: msgs, ours });
+});
+// What a person decided (31 Dec 2026): "this Trader meeting is that meeting of ours" and "ignore this".
+// Both are kept in a small file; nothing is written to the database.
+async function traderTarget(date, guid) {
+  const msgs = traderFeed.races(date).get(guid);
+  if (!msgs) return null;
+  const any = msgs.PRICE || msgs.STATUS || msgs.RESULT || msgs.CONDITIONS;
+  const p = (any && any.payload) || {};
+  const g = require('./trader-feed').parseGuid(guid);
+  const course = String(p.Course || (g && g.course) || '');
+  return { course, country: String(p.Country || ''), disc: String(p.Discipline || ''), key: traderCompare.linkKey(course, p.Country, p.Discipline) };
+}
+app.post('/api/admin/trader-compare/link', requirePermission('health'), requireWork, async (req, res) => {
+  const date = traderCompareDate(req.body && req.body.date);
+  const guid = String((req.body && req.body.guid) || '');
+  const meetingId = String((req.body && req.body.meetingId) || '').trim().slice(0, 100);
+  if (!date || !guid || !meetingId) return res.status(400).json({ error: 'date, guid and meetingId are needed' });
+  try {
+    const t = await traderTarget(date, guid);
+    if (!t) return res.status(404).json({ error: 'Nothing received for this race' });
+    const col = (await getClient()).db().collection('races');
+    const proj = { projection: { meetingId: 1, rCourse: 1, rCourseDisplayName: 1, rCountry: 1, rDiscipline: 1 } };
+    const doc = await col.findOne({ meetingId, rDate: date }, proj) || await col.findOne({ meetingId }, proj);
+    if (!doc) return res.status(404).json({ error: 'No meeting with this ID in our data' });
+    const entry = {
+      key: t.key, traderCourse: t.course, country: t.country, disc: t.disc,
+      ourName: doc.rCourseDisplayName || doc.rCourse, ourCountry: doc.rCountry || '', ourDisc: doc.rDiscipline || '', meetingId,
+      by: req.session.username, at: new Date().toISOString(),
+    };
+    traderLinks.setLink(entry);
+    logActivity(req, 'trader-link', { detail: `Trader meeting ${t.course} (${t.country} ${t.disc}) linked to our ${entry.ourName} (${meetingId})` });
+    res.json({ ok: true, link: entry });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+app.delete('/api/admin/trader-compare/link', requirePermission('health'), requireWork, (req, res) => {
+  const key = String((req.body && req.body.key) || req.query.key || '').slice(0, 200);
+  if (!key) return res.status(400).json({ error: 'key is needed' });
+  const gone = traderLinks.removeLink(key);
+  if (gone) logActivity(req, 'trader-unlink', { detail: `Trader meeting link removed (${key})` });
+  res.json({ ok: true, removed: gone });
+});
+app.post('/api/admin/trader-compare/ignore', requirePermission('health'), requireWork, async (req, res) => {
+  const date = traderCompareDate(req.body && req.body.date);
+  const guid = String((req.body && req.body.guid) || '');
+  const type = (req.body && req.body.type) === 'race' ? 'race' : 'meeting';
+  const sig = String((req.body && req.body.sig) || '').slice(0, 2000);
+  if (!date || !guid) return res.status(400).json({ error: 'date and guid are needed' });
+  if (type === 'race' && !sig) return res.status(400).json({ error: 'sig is needed to ignore one race' });
+  try {
+    const t = await traderTarget(date, guid);
+    if (!t) return res.status(404).json({ error: 'Nothing received for this race' });
+    const entry = type === 'meeting'
+      ? { id: 'm|' + t.key, type, key: t.key, name: t.course, country: t.country, disc: t.disc }
+      : { id: 'r|' + guid, type, guid, date, sig, name: t.course };
+    entry.by = req.session.username; entry.at = new Date().toISOString();
+    traderLinks.setIgnore(entry);
+    logActivity(req, 'trader-ignore', { detail: type === 'meeting' ? `Trader meeting ${t.course} (${t.country} ${t.disc}) ignored` : `Trader race ${guid} difference ignored` });
+    res.json({ ok: true, ignore: entry });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+app.delete('/api/admin/trader-compare/ignore', requirePermission('health'), requireWork, (req, res) => {
+  const id = String((req.body && req.body.id) || req.query.id || '').slice(0, 300);
+  if (!id) return res.status(400).json({ error: 'id is needed' });
+  const gone = traderLinks.removeIgnore(id);
+  if (gone) logActivity(req, 'trader-unignore', { detail: `Trader ignore removed (${id})` });
+  res.json({ ok: true, removed: gone });
 });
 app.get('/api/admin/trader-feed', requirePermission('health'), (req, res) => {
   res.json({ canEdit: isMasterAdmin(req), secret: traderFeed.secretInfo(), received: traderFeed.overall(), lastTest: traderFeed.testInfo() });
