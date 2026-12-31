@@ -26,6 +26,27 @@
   .tf-meet-country { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); font-size: 14px; }
   .tf-meet-disc { padding-left: 14px; color: var(--muted); font-weight: 600; }
   .tf-meet-one { padding-left: 32px; }
+  .tf-why { font-weight: 400; margin-top: 4px; font-size: 13px; color: var(--muted); }
+  .tf-why .adm-btn, .tf-fix .adm-btn { padding: 3px 10px; font-size: 12px; margin-left: 6px; }
+  .tf-fix > td { background: rgba(148,163,184,.07); font-size: 13px; }
+  .tf-fix .tf-line { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; }
+  .tf-fix select, .tf-fix input[type=text] { background: var(--card-bg); color: var(--fg); border: 1px solid var(--border); border-radius: 6px; padding: 5px 8px; font-size: 13px; max-width: 100%; }
+  .tf-fix select { min-width: 260px; }
+  .tf-fix input[type=text] { width: 250px; }
+  .tf-det { overflow-x: auto; }
+  .tf-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; margin-bottom: 12px; }
+  .tf-cols h4, .tf-det h4 { margin: 0 0 6px; font-size: 13px; }
+  .tf-kv { width: 100%; font-size: 12px; border-collapse: collapse; }
+  .tf-kv td { padding: 2px 8px 2px 0; vertical-align: top; word-break: break-word; }
+  .tf-kv td:first-child { color: var(--muted); white-space: nowrap; }
+  .tf-run { width: 100%; font-size: 12px; border-collapse: collapse; margin: 6px 0 10px; }
+  .tf-run th, .tf-run td { padding: 4px 8px; border-bottom: 1px solid var(--border); text-align: left; white-space: nowrap; }
+  .tf-run th.tf-t, .tf-run td.tf-t { background: rgba(59,130,246,.08); }
+  .tf-run th.tf-o, .tf-run td.tf-o { background: rgba(16,185,129,.08); }
+  .tf-run td.tf-bad { background: rgba(239,68,68,.30); font-weight: 600; }
+  .tf-run td.tf-warn { background: rgba(234,179,8,.28); }
+  .tf-run tr.tf-gone td { opacity: .55; }
+  .tf-checks { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; margin: 6px 0 12px; }
   @media (max-width: 760px) { .tf-meet { position: static; } .tf-meet-panel { position: fixed; left: 8px; right: 8px; top: 10vh; width: auto; max-width: none; max-height: 78vh; } }
   .tf-group td { background: var(--sub-bg, rgba(148,163,184,.12)); cursor: pointer; font-weight: 600; border-top: 2px solid var(--border); }
   .tf-group .os-sub { display: inline; margin-left: 8px; font-weight: 400; }
@@ -81,6 +102,7 @@
         <option value="status">Status differs</option>
         <option value="result">Results differ</option>
         <option value="none">Not matched</option>
+        <option value="ignored">Ignored</option>
       </select>
       <label for="fDisc">Code</label>
       <select id="fDisc"><option value="">All</option><option value="T">Thoroughbred</option><option value="H">Harness</option><option value="G">Greyhound</option></select>
@@ -213,6 +235,8 @@
 
   function visible(r) {
     var show = $('fShow').value, disc = $('fDisc').value, q = $('fText').value.trim().toLowerCase();
+    if (show === 'ignored') return Boolean(r.ignored) && (!disc || String(r.ourDiscipline || r.discipline || '').toUpperCase() === disc) && (!q || (String(r.meeting || '') + ' ' + String(r.course || '')).toLowerCase().indexOf(q) >= 0);
+    if (r.ignored) return false;
     if (disc && String(r.ourDiscipline || r.discipline || '').toUpperCase() !== disc) return false;
     if (q && (String(r.meeting || '') + ' ' + String(r.course || '')).toLowerCase().indexOf(q) < 0) return false;
     if (show === 'none') return r.match !== 'ok';
@@ -227,33 +251,70 @@
     return hasDiff(r, 'scratch') || hasDiff(r, 'status') || hasDiff(r, 'result') ? 1 : 2;
   }
 
+  function api(method, url, body) {
+    return fetch(url, { method: method, headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })
+      .then(function (res) { return res.json().then(function (j) { if (!res.ok) throw new Error(j.error || 'Failed'); return j; }); });
+  }
+  function discName(d) { return DISC_NAME[d] || d || ''; }
+  function meetingLabel(m) { return m.name + ' · ' + m.country + ' · ' + discName(m.disc) + ' · ' + m.races + ' races'; }
+  function anyDiff(r) { return r.match !== 'ok' || hasDiff(r, 'scratch') || hasDiff(r, 'status') || hasDiff(r, 'result'); }
+  function canEdit() { return data && data.canEdit; }
+
+  // The panel under a Trader meeting that found no race of ours: what is wrong and how to put it right.
+  function fixPanel(g, miss) {
+    var guid = g.rows[0].guid, out = '<tr class="tf-fix"><td colspan="6">';
+    out += '<div><b>What is wrong:</b> ' + esc(miss ? miss.text : 'No race of ours matches this meeting.') + '</div>';
+    if (!canEdit()) return out + '</td></tr>';
+    var sug = (miss && miss.suggest) || [];
+    sug.forEach(function (s) {
+      if (!s.meetingId) return;
+      out += '<div class="tf-line">Is it <b>' + esc(s.name) + '</b> <span class="os-sub">(' + esc(s.country) + ' · ' + esc(discName(s.disc)) + ' · ' + s.races + ' races' + (s.sameRaceCount ? ', same as the Trader' : '') + ')</span>' +
+        '<button type="button" class="adm-btn" data-act="link" data-guid="' + esc(guid) + '" data-mid="' + esc(s.meetingId) + '">Yes, link them</button></div>';
+    });
+    var ms = (data.ourMeetings || []).filter(function (m) { return m.meetingId; });
+    var same = ms.filter(function (m) { return String(m.country).toUpperCase() === String(g.country).toUpperCase(); });
+    var other = ms.filter(function (m) { return same.indexOf(m) < 0; });
+    function opts(list) { return list.map(function (m) { return '<option value="' + esc(m.meetingId) + '">' + esc(meetingLabel(m)) + '</option>'; }).join(''); }
+    out += '<div class="tf-line">Or pick our meeting: <select data-pick>' + '<option value="">Choose one of our meetings...</option>' +
+      (same.length ? '<optgroup label="Same country (' + esc(g.country) + ')">' + opts(same) + '</optgroup>' : '') +
+      (other.length ? '<optgroup label="Other countries">' + opts(other) + '</optgroup>' : '') + '</select>' +
+      ' or type its Meeting ID: <input type="text" data-mid-input placeholder="Meeting ID" autocomplete="off">' +
+      '<button type="button" class="adm-btn" data-act="linkpick" data-guid="' + esc(guid) + '">Link</button></div>';
+    out += '<div class="tf-line">We do not cover this meeting? <button type="button" class="adm-btn" data-act="ignore-meeting" data-guid="' + esc(guid) + '">Ignore this meeting</button></div>';
+    return out + '</td></tr>';
+  }
+
   function render() {
     if (!data) return;
     drawPicker();
     var s = data.summary;
-    var mine = data.races.filter(function (r) { return !hidden[meetKey(r)]; });
+    var inPicker = data.races.filter(function (r) { return !hidden[meetKey(r)]; });
+    var mine = inPicker.filter(function (r) { return !r.ignored; });
+    var nIgnored = inPicker.length - mine.length;
     var chk = function (k) { return mine.filter(function (r) { return r.match === 'ok' && r[k].state !== 'na'; }).length; };
     var cnt = function (k, st) { return mine.filter(function (r) { return r.match === 'ok' && r[k].state === st; }).length; };
     var nMatched = mine.filter(function (r) { return r.match === 'ok'; }).length;
     $('tRaces').textContent = mine.length;
-    $('tRacesSub').textContent = nMatched + ' matched to our races · ' + data.ourRaces + ' races of ours (all meetings)';
+    $('tRacesSub').textContent = nMatched + ' matched to our races · ' + data.ourRaces + ' races of ours (all meetings)' + (nIgnored ? ' · ' + nIgnored + ' ignored' : '');
     $('tScr').textContent = cnt('scratch', 'diff'); $('tScrSub').textContent = 'of ' + chk('scratch') + ' checked';
     $('tStat').textContent = cnt('status', 'diff'); $('tStatSub').textContent = 'of ' + chk('status') + ' checked' + (cnt('status', 'soft') ? ' · ' + cnt('status', 'soft') + ' timing' : '');
-    $('tRes').textContent = cnt('result', 'diff'); $('tResSub').textContent = 'of ' + chk('result') + ' checked' + (cnt('result', 'soft') ? ' · ' + cnt('result', 'soft') + ' interim' : '');
+    $('tRes').textContent = cnt('result', 'diff'); $('tResSub').textContent = 'of ' + chk('result') + ' checked' + (cnt('result', 'soft') ? ' · ' + cnt('result', 'soft') + ' waiting for ours' : '');
     $('tNone').textContent = mine.length - nMatched;
     $('tNoneSub').textContent = s.traderRaces ? 'Trader races we cannot find' : 'nothing received yet';
     $('tNote').textContent = s.traderRaces
-      ? 'Counts and the list are for the meetings ticked under Meetings. A race matches on date, course name and race number (code and country narrow it down when needed).'
+      ? 'Counts and the list are for the meetings ticked under Meetings (ignored ones are left out). Open a meeting to see each race, and View for every runner, Trader beside ours.'
       : 'Nothing has arrived from the Trader for this date yet. When the live feed is on, the races show here.';
-    var rows = mine.filter(visible);
+    var rows = inPicker.filter(visible);
     $('fInfo').textContent = rows.length + ' of ' + data.races.length + ' races shown';
 
     var groups = {}, order = [];
     rows.forEach(function (r) {
       var k = meetKey(r);
-      if (!groups[k]) { groups[k] = { key: k, name: meetName(r), country: meetCountry(r), disc: meetDisc(r), rows: [], alias: '' }; order.push(k); }
+      if (!groups[k]) { groups[k] = { key: k, mkey: r.mkey, name: meetName(r), country: meetCountry(r), disc: meetDisc(r), rows: [], alias: '', linked: null, ignored: null }; order.push(k); }
       groups[k].rows.push(r);
       if (r.viaLoose && r.match === 'ok') groups[k].alias = r.course;
+      if (r.linked) groups[k].linked = r.linked;
+      if (r.ignored && r.ignored.type === 'meeting') groups[k].ignored = r.ignored;
     });
     var list = order.map(function (k) { return groups[k]; });
     list.forEach(function (g) {
@@ -268,19 +329,36 @@
       var diffs = g.rows.filter(function (r) { return r.match === 'ok' && (hasDiff(r, 'scratch') || hasDiff(r, 'status') || hasDiff(r, 'result')); }).length;
       var badge = bad ? pill('diff', bad + ' not matched') : '';
       badge += diffs ? pill('diff', diffs + ' differ') : (bad ? '' : pill('ok', 'No differences'));
+      var miss = bad ? data.misses && data.misses[g.mkey] : null;
       var shut = !expanded[g.key];
+      var why = '';
+      if (g.ignored) {
+        why = 'Ignored by ' + esc(g.ignored.by) + (canEdit() ? '<button type="button" class="adm-btn" data-act="unignore" data-id="' + esc(g.ignored.id) + '">Stop ignoring</button>' : '');
+      } else if (miss) {
+        why = esc(miss.text);
+        var top = miss.suggest && miss.suggest[0];
+        if (canEdit() && top && top.meetingId && miss.why !== 'raceMissing') why += '<button type="button" class="adm-btn" data-act="link" data-guid="' + esc(g.rows[0].guid) + '" data-mid="' + esc(top.meetingId) + '">Yes, it is ' + esc(top.name) + '</button>';
+        if (canEdit()) why += '<button type="button" class="adm-btn" data-act="ignore-meeting" data-guid="' + esc(g.rows[0].guid) + '">Ignore</button>';
+      } else if (g.linked) {
+        why = 'Linked by hand by ' + esc(g.linked.by) + (canEdit() ? '<button type="button" class="adm-btn" data-act="unlink" data-key="' + esc(g.mkey) + '">Remove link</button>' : '');
+      }
       html += '<tr class="tf-group" data-gk="' + esc(g.key) + '"><td colspan="6"><i class="fa-solid ' + (shut ? 'fa-chevron-right' : 'fa-chevron-down') + '"></i> ' + esc(g.name) +
-        '<span class="os-sub">' + esc(g.country) + (g.disc ? ' · ' + esc(g.disc) : '') + ' · ' + g.rows.length + ' race' + (g.rows.length === 1 ? '' : 's') + (g.alias ? ' · Trader calls it ' + esc(g.alias) : '') + '</span>' + badge + '</td></tr>';
+        '<span class="os-sub">' + esc(g.country) + (g.disc ? ' · ' + esc(g.disc) : '') + ' · ' + g.rows.length + ' race' + (g.rows.length === 1 ? '' : 's') + (g.alias ? ' · Trader calls it ' + esc(g.alias) : '') + '</span>' + badge +
+        (why ? '<div class="tf-why">' + why + '</div>' : '') + '</td></tr>';
       if (shut) return;
+      if (bad && !g.ignored) html += fixPanel(g, miss);
       g.rows.forEach(function (r) {
         var id = 'raw_' + r.guid.replace(/[^A-Za-z0-9]/g, '_');
-        var btn = '<button type="button" class="adm-btn" data-raw="' + esc(r.guid) + '" data-id="' + id + '">View</button>';
+        var btn = '<button type="button" class="adm-btn" data-raw="' + esc(r.guid) + '" data-id="' + id + '" data-rid="' + esc(r.raceId || '') + '">View</button>';
+        if (canEdit() && r.match === 'ok' && anyDiff(r) && !r.ignored) btn += ' <button type="button" class="adm-btn" data-act="ignore-race" data-guid="' + esc(r.guid) + '" data-sig="' + esc(r.sig) + '">Ignore</button>';
+        if (canEdit() && r.ignored && r.ignored.type === 'race') btn += ' <button type="button" class="adm-btn" data-act="unignore" data-id="' + esc(r.ignored.id) + '">Stop ignoring</button>';
+        var tag = r.ignored && r.ignored.type === 'race' ? '<div class="os-sub">Ignored by ' + esc(r.ignored.by) + '</div>' : '';
         if (r.match !== 'ok') {
           html += '<tr><td>R' + r.rNo + '</td>' +
             '<td colspan="3">' + pill('diff', r.match === 'ambiguous' ? 'Several of ours match' : 'Not matched') + '<div class="os-sub">' + (r.match === 'ambiguous' ? r.candidates + ' races of ours have this course and number' : 'No race of ours with this date, course name and number') + ' (' + esc(r.guid) + ')</div></td>' +
             '<td>' + seenCell(r) + '</td><td>' + btn + '</td></tr>';
         } else {
-          html += '<tr><td>R' + r.rNo + '</td><td>' + scratchCell(r) + '</td><td>' + statusCell(r) + '</td><td>' + resultCell(r) + '</td><td>' + seenCell(r) + '</td><td>' + btn + '</td></tr>';
+          html += '<tr><td>R' + r.rNo + tag + '</td><td>' + scratchCell(r) + '</td><td>' + statusCell(r) + '</td><td>' + resultCell(r) + '</td><td>' + seenCell(r) + '</td><td>' + btn + '</td></tr>';
         }
         html += '<tr class="tf-raw" id="' + id + '"' + (openRaw[r.guid] ? '' : ' hidden') + '><td colspan="6">' + (openRaw[r.guid] || '') + '</td></tr>';
       });
@@ -288,20 +366,98 @@
     $('tBody').innerHTML = html || '<tr><td colspan="6" class="os-sub">No races to show. Tick meetings under Meetings, or change the filters.</td></tr>';
   }
 
-  function rawHtml(j) {
-    var m = j.messages || {};
-    var out = '';
-    var price = m.PRICE && m.PRICE.payload && m.PRICE.payload.Race && m.PRICE.payload.Race.Runners;
-    if (price) {
-      out += '<b>PRICE</b> (received ' + ago(m.PRICE.at) + ' ago, Sequence ' + esc(m.PRICE.seq) + ')<table class="os-table"><thead><tr><th>Tab</th><th>Runner</th><th>Scratched</th><th>Suspended</th><th>Win</th><th>Place</th></tr></thead><tbody>' +
-        price.map(function (x) { return '<tr><td>' + esc(x.TabNo) + '</td><td>' + esc(x.HorseName) + '</td><td>' + (x.Scratched ? 'yes' : '') + '</td><td>' + (x.Suspended ? 'yes' : '') + '</td><td>' + esc(x.WinOdds == null ? '-' : x.WinOdds) + '</td><td>' + esc(x.PlaceOdds == null ? '-' : x.PlaceOdds) + '</td></tr>'; }).join('') + '</tbody></table>';
+  // ---- View: everything the Trader sent for one race beside everything we hold ----
+  function norm(s) { return String(s == null ? '' : s).toUpperCase().replace(/[^A-Z0-9]/g, ''); }
+  function isPrim(v) { return v === null || ['string', 'number', 'boolean'].indexOf(typeof v) >= 0; }
+  function kv(o, skip) {
+    return '<table class="tf-kv">' + Object.keys(o || {}).filter(function (k) { return isPrim(o[k]) && (!skip || skip.indexOf(k) < 0); })
+      .map(function (k) { return '<tr><td>' + esc(k) + '</td><td>' + esc(o[k] == null ? '-' : o[k]) + '</td></tr>'; }).join('') + '</table>';
+  }
+  function detailHtml(r, j) {
+    var m = j.messages || {}, ours = j.ours;
+    var any = m.PRICE || m.STATUS || m.RESULT || m.CONDITIONS;
+    var pl = (any && any.payload) || {};
+    var priceRace = (m.PRICE && m.PRICE.payload && m.PRICE.payload.Race) || {};
+    var price = priceRace.Runners || [];
+    var placings = (m.RESULT && m.RESULT.payload && m.RESULT.payload.Race && m.RESULT.payload.Race.Placings) || [];
+    var out = '<div class="tf-det">';
+    // what we compared
+    out += '<div class="tf-checks">';
+    if (r && r.match === 'ok') out += '<div><b>Scratchings</b><br>' + scratchCell(r) + '</div><div><b>Status</b><br>' + statusCell(r) + '</div><div><b>Result</b><br>' + resultCell(r) + '</div>';
+    else out += '<div>' + pill('diff', 'Not matched') + '<div class="os-sub">No race of ours for this one yet. Use the buttons above the races of this meeting to link it to the right meeting of ours, or ignore it.</div></div>';
+    out += '</div>';
+    // headers side by side
+    out += '<div class="tf-cols"><div><h4>Trader sent</h4><table class="tf-kv">' +
+      '<tr><td>RaceGuid</td><td>' + esc(j.guid) + '</td></tr><tr><td>Date</td><td>' + esc(pl.Date || '-') + '</td></tr><tr><td>Course</td><td>' + esc(pl.Course || '-') + '</td></tr>' +
+      '<tr><td>Country</td><td>' + esc(pl.Country || '-') + '</td></tr><tr><td>Code</td><td>' + esc(discName(pl.Discipline) || '-') + '</td></tr>' +
+      ['PRICE', 'STATUS', 'RESULT', 'CONDITIONS'].map(function (k) { return m[k] ? '<tr><td>' + k + '</td><td>' + ago(m[k].at) + ' ago · Sequence ' + esc(m[k].seq) + '</td></tr>' : ''; }).join('') + '</table>' +
+      kv((m.STATUS && m.STATUS.payload && m.STATUS.payload.Race) || priceRace, ['Runners', 'Placings']) + '</div>';
+    if (ours) {
+      out += '<div><h4>Our dashboard</h4><table class="tf-kv">' +
+        '<tr><td>Meeting</td><td>' + esc(ours.rCourseDisplayName || ours.rCourse) + '</td></tr><tr><td>Meeting ID</td><td>' + esc(ours.meetingId || '-') + '</td></tr><tr><td>Race ID</td><td>' + esc(ours._id) + '</td></tr>' +
+        '<tr><td>Race</td><td>R' + esc(ours.rNo) + '</td></tr><tr><td>Country · code</td><td>' + esc(ours.rCountry) + ' · ' + esc(discName(ours.rDiscipline)) + '</td></tr>' +
+        '<tr><td>Result</td><td>' + esc(ours.resultString || '(none yet)') + '</td></tr></table>' +
+        '<details><summary class="os-sub">All fields we hold for this race</summary>' + kv(ours, ['_id', 'runners']) + '</details></div>';
+    } else out += '<div><h4>Our dashboard</h4><p class="os-sub">No race of ours is linked to this one.</p></div>';
+    out += '</div>';
+    // runners
+    var tr = {}, ou = {}, tabs = {}, pos = {};
+    price.forEach(function (x) { tr[x.TabNo] = x; tabs[x.TabNo] = 1; });
+    ((ours && ours.runners) || []).forEach(function (x) { ou[x.tabNo] = x; tabs[x.tabNo] = 1; });
+    placings.forEach(function (p) { pos[p.TabNo] = p.Position; tabs[p.TabNo] = 1; });
+    var nums = Object.keys(tabs).map(Number).sort(function (a, b) { return a - b; });
+    if (nums.length) {
+      out += '<h4>Runners, Trader beside ours</h4><div class="adm-table-wrap"><table class="tf-run"><thead><tr><th>Tab</th><th class="tf-t">Horse (Trader)</th><th class="tf-o">Horse (ours)</th><th class="tf-t">Scratched (T)</th><th class="tf-o">Scratched (ours)</th><th class="tf-t">Suspended</th><th class="tf-t">Win</th><th class="tf-t">Place</th><th class="tf-t">Placing (T)</th><th class="tf-o">Finish (ours)</th><th class="tf-o">Barrier</th><th class="tf-o">Jockey / driver</th><th class="tf-o">Trainer</th><th class="tf-o">Weight</th></tr></thead><tbody>';
+      nums.forEach(function (n) {
+        var a = tr[n], b = ou[n];
+        var scrBad = a && b && Boolean(a.Scratched) !== Boolean(b.isScratched);
+        var nameBad = a && b && norm(a.HorseName) !== norm(b.HorseName);
+        var cls = function (bad, warn) { return bad ? ' tf-bad' : warn ? ' tf-warn' : ''; };
+        out += '<tr' + (a && a.Scratched || b && b.isScratched ? ' class="tf-gone"' : '') + '><td>' + n + (!a && ours ? ' <span class="os-sub">not in Trader field</span>' : '') + (!b && ours ? ' <span class="os-sub">not in our field</span>' : '') + '</td>' +
+          '<td class="tf-t">' + esc(a ? a.HorseName : '-') + '</td><td class="tf-o' + cls(false, nameBad) + '">' + esc(b ? b.horseName : '-') + '</td>' +
+          '<td class="tf-t' + cls(scrBad) + '">' + (a ? (a.Scratched ? 'yes' : 'no') : '-') + '</td><td class="tf-o' + cls(scrBad) + '">' + (b ? (b.isScratched ? 'yes' : 'no') : '-') + '</td>' +
+          '<td class="tf-t">' + (a ? (a.Suspended ? 'yes' : '') : '-') + '</td><td class="tf-t">' + esc(a && a.WinOdds != null ? a.WinOdds : '-') + '</td><td class="tf-t">' + esc(a && a.PlaceOdds != null ? a.PlaceOdds : '-') + '</td>' +
+          '<td class="tf-t' + cls(pos[n] != null && b && b.fp != null && Number(pos[n]) !== Number(b.fp) && Number(pos[n]) <= 4) + '">' + esc(pos[n] != null ? pos[n] : '') + '</td>' +
+          '<td class="tf-o">' + esc(b && b.fp != null ? b.fp : '') + '</td><td class="tf-o">' + esc(b ? (b.draw != null ? b.draw : b.bp != null ? b.bp : '') : '') + '</td>' +
+          '<td class="tf-o">' + esc(b && b.jockey || '') + '</td><td class="tf-o">' + esc(b && b.trainer || '') + '</td><td class="tf-o">' + esc(b && b.weight || '') + '</td></tr>';
+      });
+      out += '</tbody></table></div><p class="os-sub">Red = Trader and ours disagree. Yellow = the horse name is written differently. Greyed = scratched.</p>';
     }
+    // the raw messages, for anyone who wants every field
+    var raw = '';
     ['STATUS', 'RESULT', 'CONDITIONS'].forEach(function (k) {
-      if (m[k]) out += '<p><b>' + k + '</b> (received ' + ago(m[k].at) + ' ago, Sequence ' + esc(m[k].seq) + ')</p><pre class="tf-pre">' + esc(JSON.stringify(m[k].payload.Race, null, 1)) + '</pre>';
+      if (m[k]) raw += '<p><b>' + k + '</b> (received ' + ago(m[k].at) + ' ago, Sequence ' + esc(m[k].seq) + ')</p><pre class="tf-pre">' + esc(JSON.stringify(m[k].payload.Race, null, 1)) + '</pre>';
     });
-    return out || 'No messages.';
+    if (raw) out += '<details><summary class="os-sub">Raw STATUS / RESULT / CONDITIONS from the Trader</summary>' + raw + '</details>';
+    return out + '</div>';
+  }
+
+  function doAction(btn) {
+    var act = btn.getAttribute('data-act'), date = $('fDate').value, guid = btn.getAttribute('data-guid');
+    var run;
+    if (act === 'link') run = api('POST', '/api/admin/trader-compare/link', { date: date, guid: guid, meetingId: btn.getAttribute('data-mid') });
+    else if (act === 'linkpick') {
+      var box = btn.closest('.tf-line');
+      var typed = box.querySelector('[data-mid-input]').value.trim(), picked = box.querySelector('[data-pick]').value;
+      var mid = typed || picked;
+      if (!mid) { alert('Choose one of our meetings, or type its Meeting ID.'); return; }
+      run = api('POST', '/api/admin/trader-compare/link', { date: date, guid: guid, meetingId: mid });
+    } else if (act === 'unlink') {
+      if (!confirm('Remove this link? The Trader meeting goes back to matching by name only.')) return;
+      run = api('DELETE', '/api/admin/trader-compare/link', { key: btn.getAttribute('data-key') });
+    } else if (act === 'ignore-meeting') {
+      if (!confirm('Ignore this whole Trader meeting for everyone? It is left out of the counts. You can bring it back under Show: Ignored.')) return;
+      run = api('POST', '/api/admin/trader-compare/ignore', { type: 'meeting', date: date, guid: guid });
+    } else if (act === 'ignore-race') {
+      run = api('POST', '/api/admin/trader-compare/ignore', { type: 'race', date: date, guid: guid, sig: btn.getAttribute('data-sig') });
+    } else if (act === 'unignore') run = api('DELETE', '/api/admin/trader-compare/ignore', { id: btn.getAttribute('data-id') });
+    else return;
+    btn.disabled = true;
+    run.then(function () { return load(); }).catch(function (err) { btn.disabled = false; alert('Could not save: ' + err.message); });
   }
   $('tBody').addEventListener('click', function (e) {
+    var act = e.target.closest('button[data-act]');
+    if (act) { doAction(act); return; }
     var g = e.target.closest('tr[data-gk]');
     if (g && !e.target.closest('button')) { var gk = g.getAttribute('data-gk'); expanded[gk] = !expanded[gk]; render(); return; }
     var b = e.target.closest('button[data-raw]');
@@ -309,9 +465,10 @@
     var guid = b.getAttribute('data-raw'), row = $(b.getAttribute('data-id'));
     if (openRaw[guid]) { delete openRaw[guid]; row.hidden = true; return; }
     row.hidden = false; row.firstChild.textContent = 'Loading...';
-    fetch('/api/admin/trader-compare/race?guid=' + encodeURIComponent(guid) + '&date=' + encodeURIComponent($('fDate').value))
+    var rr = null; data.races.forEach(function (x) { if (x.guid === guid) rr = x; });
+    fetch('/api/admin/trader-compare/race?guid=' + encodeURIComponent(guid) + '&date=' + encodeURIComponent($('fDate').value) + '&raceId=' + encodeURIComponent(b.getAttribute('data-rid') || ''))
       .then(function (res) { return res.json().then(function (j) { if (!res.ok) throw new Error(j.error || 'Failed'); return j; }); })
-      .then(function (j) { openRaw[guid] = rawHtml(j); row.firstChild.innerHTML = openRaw[guid]; })
+      .then(function (j) { openRaw[guid] = detailHtml(rr, j); row.firstChild.innerHTML = openRaw[guid]; })
       .catch(function (err) { row.firstChild.textContent = 'Could not load: ' + err.message; });
   });
 
@@ -352,7 +509,11 @@
   $('fDate').addEventListener('change', function () { openRaw = {}; load(); });
   $('refreshBtn').addEventListener('click', load);
   load();
-  setInterval(load, 30000);
+  setInterval(function () {
+    var el = document.activeElement;
+    if (el && el.closest && el.closest('#tBody') && /^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName)) return; // do not wipe what is being typed
+    load();
+  }, 30000);
 })();
 </script>
 </body>
